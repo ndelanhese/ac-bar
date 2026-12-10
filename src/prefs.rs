@@ -1,7 +1,8 @@
 //! Small app preferences, `~/.config/ac-bar/prefs.json` (next to `state.json`). Not settings
 //! (`config.toml`) and never secrets. Written `0600`, atomically; a corrupt file is moved aside
 //! to `prefs.json.corrupt` and defaults are used, like the state store.
-use crate::model::{ErrorCode, ErrorInfo};
+use crate::model::ErrorInfo;
+use crate::store::io_err;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -10,13 +11,6 @@ use std::path::{Path, PathBuf};
 pub struct Prefs {
     /// The welcome screens were finished or skipped once.
     pub onboarding_done: bool,
-}
-
-fn io_err(e: impl std::fmt::Display) -> ErrorInfo {
-    ErrorInfo {
-        code: ErrorCode::Io,
-        detail: Some(e.to_string()),
-    }
 }
 
 impl Prefs {

@@ -9,10 +9,16 @@ pub struct StateStore {
     map: Mutex<HashMap<String, AcState>>,
 }
 
-fn io_err(e: impl std::fmt::Display) -> ErrorInfo {
+/// File error -> a fixed detail token (never the OS message, which is prose and may hold paths).
+/// Tokens without an `error.detail.*` locale key fall back to the `error.io` text in the UI.
+pub fn io_err(e: impl Into<std::io::Error>) -> ErrorInfo {
+    let detail = match e.into().kind() {
+        std::io::ErrorKind::PermissionDenied => "io_permission_denied",
+        _ => "io_failed",
+    };
     ErrorInfo {
         code: ErrorCode::Io,
-        detail: Some(e.to_string()),
+        detail: Some(detail.into()),
     }
 }
 
