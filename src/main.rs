@@ -67,6 +67,7 @@ fn asset(path: &str) -> Option<(&'static str, &'static str)> {
         "/logic.js" => (include_str!("../ui/logic.js"), JS),
         "/i18n.js" => (include_str!("../ui/i18n.js"), JS),
         "/setup.js" => (include_str!("../ui/setup.js"), JS),
+        "/onboarding.js" => (include_str!("../ui/onboarding.js"), JS),
         _ => return None,
     })
 }
