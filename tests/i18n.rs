@@ -320,7 +320,8 @@ fn tray_tooltip_and_header_summary_agree_for_zero_one_many() {
 fn tuya_and_discovery_detail_tokens_have_messages() {
     let tokens = ac_bar::drivers::tuya_ir::DETAIL_TOKENS
         .iter()
-        .chain(ac_bar::discovery::DETAIL_TOKENS);
+        .chain(ac_bar::discovery::DETAIL_TOKENS)
+        .chain(ac_bar::ipc::DETAIL_TOKENS);
     for token in tokens {
         for (loc, m) in both() {
             assert!(

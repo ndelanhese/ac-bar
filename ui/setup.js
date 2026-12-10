@@ -60,6 +60,7 @@
     let hubScan = L.scanInit();
     const SCAN_TIMEOUT_MS = 15000; // the host bounds a scan at 3 s; this only catches a lost reply
     const scanTimers = {};
+    let scanSeq = 0; // request ids: a reply must echo the one in flight
 
     // First key in `keys` that the locale has, else the last one (t falls back to the key).
     function tx(keys, params) {
@@ -386,27 +387,30 @@
       els.manualBtn.setAttribute('aria-expanded', String(show));
     }
 
+    // The request id of the new scan, or 0 when one is already running.
     function startScan(which) {
       const isAc = which === 'findAc';
       const s = isAc ? acScan : hubScan;
-      const next = L.scanReduce(s, { type: 'start' });
-      if (next === s) return false; // one at a time
+      const id = ++scanSeq;
+      const next = L.scanReduce(s, { type: 'start', id: id });
+      if (next === s) return 0; // one at a time
       if (isAc) acScan = next; else hubScan = next;
       setBusy(which, true);
       clearTimeout(scanTimers[which]);
       scanTimers[which] = setTimeout(function () {
         if (isAc) onDiscovered(null, true); else onHubs(null, true);
       }, SCAN_TIMEOUT_MS);
-      return true;
+      return id;
     }
 
     function findAc() {
-      if (!startScan('findAc')) return;
+      const id = startScan('findAc');
+      if (!id) return;
       els.foundAcs.hidden = true;
       setStatus(els.findAcStatus, t('setup.discover.scanning'));
       renderManual();
       opts.measure();
-      post({ type: 'discover_midea' });
+      post(L.discoverRequest(id));
     }
 
     function pickAc(row) {
@@ -511,11 +515,12 @@
         inputs[first].focus();
         return;
       }
-      if (!startScan('findHubs')) return;
+      const id = startScan('findHubs');
+      if (!id) return;
       els.foundHubs.hidden = true;
       setStatus(els.findHubsStatus, t('setup.hubs.loading'));
       opts.measure();
-      post(L.hubsRequest(f));
+      post(L.hubsRequest(f, id));
     }
 
     function renderFoundHubs() {
@@ -611,6 +616,25 @@
     }
 
     // ---------- Host replies ----------
+
+    // Setup opened again: with no unsaved edits, old Find results describe a network that may
+    // have changed, so they go (a reply still on its way is then ignored).
+    function reopenScans() {
+      acScan = L.scanOnReopen(acScan, dirty);
+      hubScan = L.scanOnReopen(hubScan, dirty);
+      if (dirty) return;
+      ['findAc', 'findHubs'].forEach(function (w) {
+        clearTimeout(scanTimers[w]);
+        setBusy(w, false);
+      });
+      els.findAcLabel.textContent = t('setup.discover.find');
+      els.foundAcs.textContent = '';
+      els.foundAcs.hidden = true;
+      els.foundHubs.textContent = '';
+      els.foundHubs.hidden = true;
+      setStatus(els.findAcStatus, '');
+      setStatus(els.findHubsStatus, '');
+    }
 
     function fill(cfg) {
       const m = cfg.midea;
@@ -737,6 +761,7 @@
     return {
       open: function () {
         hideSecrets();
+        reopenScans();
         setStatus(els.status, '');
         post({ type: 'setup_get' });
       },

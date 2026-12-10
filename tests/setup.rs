@@ -396,6 +396,7 @@ fn setup_view_carries_config_and_states_only() {
 fn hub_creds_validates_region_and_typed_credentials() {
     use ac_bar::setup::{hub_creds, HubsRequest};
     let req = |url: &str, id: &str| HubsRequest {
+        id: 1,
         base_url: url.into(),
         access_id: Some(id.into()),
         access_secret: Some("secret".into()),

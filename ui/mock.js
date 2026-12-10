@@ -191,7 +191,7 @@
           denied: { err: { code: 'unreachable', detail: 'no_route' } },
           nolan: { err: { code: 'unreachable', detail: 'no_local_network' } },
         }[discoverMode] || { ok: UNITS.slice(0, 2) };
-        window.acbar.onDiscovered(clone(r));
+        window.acbar.onDiscovered(clone(Object.assign({ id: msg.id }, r)));
       }, discoverMode === 'slow' ? 60000 : 1800);
     } else if (msg.type === 'tuya_list_hubs') {
       reply(function () {
@@ -201,7 +201,7 @@
           denied: { err: { code: 'remote', detail: 'tuya_service_not_subscribed' } },
           auth: { err: { code: 'auth', detail: '1004' } },
         }[hubsMode] || { ok: HUBS };
-        window.acbar.onHubs(clone(r));
+        window.acbar.onHubs(clone(Object.assign({ id: msg.id }, r)));
       }, hubsMode === 'slow' ? 60000 : 900);
     } else if (msg.type === 'hide') {
       window.acbar.onHide();

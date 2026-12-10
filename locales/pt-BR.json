@@ -204,5 +204,6 @@
   "setup.hubs.error.remote": "A Tuya retornou um erro. Confira se o serviço IoT Core está assinado no seu projeto de nuvem.",
   "error.detail.tuya_service_not_subscribed": "Seu projeto de nuvem Tuya ainda não pode usar esta API. Na Tuya Developer Platform, abra a aba Service API do projeto, assine o IoT Core e o IR Control Hub Open Service e tente de novo.",
   "error.detail.tuya_permission_denied": "A Tuya negou o acesso. Confira se o ID do hub está certo, se sua conta do Smart Life está vinculada a este projeto de nuvem (Devices > Link App Account) e se o data center é o mesmo dela.",
-  "setup.hubs.offline_meta": "Offline · {id}"
+  "setup.hubs.offline_meta": "Offline · {id}",
+  "error.detail.scan_busy": "Ainda há uma busca em andamento. Aguarde um pouco e tente de novo."
 }

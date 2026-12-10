@@ -740,9 +740,10 @@ impl App {
 
     /// Midea LAN discovery: one UDP broadcast scan (bounded by `discovery::WINDOW`) on a blocking
     /// thread. Never a TCP connection to a unit. Logs counts and codes only, never identifiers.
-    fn discover_midea(&mut self) {
+    fn discover_midea(&mut self, id: u32) {
         if self.discovering {
-            return log("discover_ignored busy");
+            log("discover_busy");
+            return self.run_js(&js_call("onDiscovered", &[ipc::scan_busy(id)]));
         }
         self.discovering = true;
         let (proxy, demo) = (self.proxy.clone(), self.demo);
@@ -761,15 +762,18 @@ impl App {
                 Ok(found) => log(&format!("discover_done found={}", found.len())),
                 Err(e) => log(&format!("discover_error code={e}")),
             }
-            let _ = proxy.send_event(UserEvent::ScanDone(Scan::Midea, result_json(res)));
+            let reply = ipc::scan_reply(id, res);
+            let _ = proxy.send_event(UserEvent::ScanDone(Scan::Midea, reply));
         });
     }
 
     /// "Find my hubs": Keychain (blank fields) on a blocking thread, then the Tuya cloud.
     fn tuya_list_hubs(&mut self, req: setup::HubsRequest) {
         if self.listing_hubs {
-            return log("hubs_ignored busy");
+            log("hubs_busy");
+            return self.run_js(&js_call("onHubs", &[ipc::scan_busy(req.id)]));
         }
+        let id = req.id;
         self.listing_hubs = true;
         let (proxy, demo) = (self.proxy.clone(), self.demo);
         self.rt.spawn(async move {
@@ -795,7 +799,8 @@ impl App {
                 Ok(h) => log(&format!("hubs_done found={}", h.len())),
                 Err(e) => log(&format!("hubs_error code={e}")),
             }
-            let _ = proxy.send_event(UserEvent::ScanDone(Scan::Hubs, result_json(res)));
+            let reply = ipc::scan_reply(id, res);
+            let _ = proxy.send_event(UserEvent::ScanDone(Scan::Hubs, reply));
         });
     }
 
@@ -848,7 +853,7 @@ impl App {
             IpcMsg::OnboardingGet => self.onboarding_get(),
             IpcMsg::OnboardingComplete => self.onboarding_complete(),
             IpcMsg::LocalNetworkProbe => self.local_network_probe(),
-            IpcMsg::DiscoverMidea(_) => self.discover_midea(),
+            IpcMsg::DiscoverMidea(req) => self.discover_midea(req.id),
             IpcMsg::TuyaListHubs(req) => self.tuya_list_hubs(req),
             IpcMsg::Hide => {
                 self.hide();

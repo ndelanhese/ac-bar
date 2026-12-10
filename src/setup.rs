@@ -135,6 +135,8 @@ pub struct RemotesRequest {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HubsRequest {
+    /// Echoed in the reply (stale replies are dropped by the UI).
+    pub id: u32,
     pub base_url: String,
     #[serde(default)]
     pub access_id: Option<Secret>,

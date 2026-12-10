@@ -271,39 +271,66 @@ fn onboarding_ipc_messages_validated() {
 
 #[test]
 fn discovery_messages_are_strictly_parsed() {
+    use ac_bar::ipc::ScanId;
     use ac_bar::setup::HubsRequest;
-    assert!(matches!(
-        ipc::parse(r#"{"type":"discover_midea"}"#).unwrap(),
-        IpcMsg::DiscoverMidea(_)
-    ));
-    // No payload, so nothing else is accepted.
-    assert!(ipc::parse(r#"{"type":"discover_midea","target":"10.0.0.1"}"#).is_err());
+    assert_eq!(
+        ipc::parse(r#"{"type":"discover_midea","id":7}"#).unwrap(),
+        IpcMsg::DiscoverMidea(ScanId { id: 7 })
+    );
+    // The request id is required, and nothing else is accepted.
+    assert!(ipc::parse(r#"{"type":"discover_midea"}"#).is_err());
+    assert!(ipc::parse(r#"{"type":"discover_midea","id":7,"target":"10.0.0.1"}"#).is_err());
+    assert!(ipc::parse(r#"{"type":"discover_midea","id":-1}"#).is_err());
     let m = ipc::parse(
-        r#"{"type":"tuya_list_hubs","base_url":"https://openapi.tuyaus.com","access_id":"a","access_secret":"b"}"#,
+        r#"{"type":"tuya_list_hubs","id":3,"base_url":"https://openapi.tuyaus.com","access_id":"a","access_secret":"s3cr3t-value"}"#,
     )
     .unwrap();
     assert_eq!(
         m,
         IpcMsg::TuyaListHubs(HubsRequest {
+            id: 3,
             base_url: "https://openapi.tuyaus.com".into(),
             access_id: Some("a".into()),
-            access_secret: Some("b".into()),
+            access_secret: Some("s3cr3t-value".into()),
         })
     );
     assert_eq!(m.kind(), "tuya_list_hubs");
-    assert!(
-        !format!("{m:?}").contains("\"b\""),
-        "secrets redacted in Debug"
-    );
-    // Credentials are optional (Keychain), the region is not; unknown fields are rejected.
-    assert!(ipc::parse(r#"{"type":"tuya_list_hubs","base_url":"u"}"#).is_ok());
-    assert!(ipc::parse(r#"{"type":"tuya_list_hubs"}"#).is_err());
-    assert!(ipc::parse(r#"{"type":"tuya_list_hubs","base_url":"u","hub_ids":[]}"#).is_err());
+    let dbg = format!("{m:?}");
+    assert!(!dbg.contains("s3cr3t-value"), "secret in Debug: {dbg}");
+    assert!(dbg.contains("<redacted>"), "no redaction marker: {dbg}");
+    // Credentials are optional (Keychain), the region and id are not; unknown fields rejected.
+    assert!(ipc::parse(r#"{"type":"tuya_list_hubs","id":1,"base_url":"u"}"#).is_ok());
+    assert!(ipc::parse(r#"{"type":"tuya_list_hubs","base_url":"u"}"#).is_err());
+    assert!(ipc::parse(r#"{"type":"tuya_list_hubs","id":1}"#).is_err());
+    assert!(ipc::parse(r#"{"type":"tuya_list_hubs","id":1,"base_url":"u","hub_ids":[]}"#).is_err());
     // Not a setup form: the normal 4 KB cap applies.
     let big = format!(
-        r#"{{"type":"tuya_list_hubs","base_url":"u","access_id":"{}"}}"#,
+        r#"{{"type":"tuya_list_hubs","id":1,"base_url":"u","access_id":"{}"}}"#,
         "a".repeat(MAX_MESSAGE_LEN)
     );
     assert!(big.len() < MAX_SETUP_MESSAGE_LEN);
     assert!(ipc::parse(&big).is_err());
+}
+
+#[test]
+fn scan_replies_echo_the_request_id() {
+    use ac_bar::model::{ErrorCode, ErrorInfo};
+    assert_eq!(
+        ipc::scan_reply(4, Ok(vec![1, 2])),
+        json!({"id": 4, "ok": [1, 2]})
+    );
+    let e: Result<Vec<u8>, _> = Err(ErrorInfo {
+        code: ErrorCode::Unreachable,
+        detail: Some("no_route".into()),
+    });
+    assert_eq!(
+        ipc::scan_reply(5, e),
+        json!({"id": 5, "err": {"code": "unreachable", "detail": "no_route"}})
+    );
+    // A request that arrives while one runs gets its own answer, never the running one's.
+    assert_eq!(
+        ipc::scan_busy(6),
+        json!({"id": 6, "err": {"code": "io", "detail": "scan_busy"}})
+    );
+    assert!(ipc::DETAIL_TOKENS.contains(&"scan_busy"));
 }

@@ -204,5 +204,6 @@
   "setup.hubs.error.remote": "Tuya returned an error. Check that the IoT Core service is subscribed in your cloud project.",
   "error.detail.tuya_service_not_subscribed": "Your Tuya cloud project can't use this API yet. On the Tuya Developer Platform, open the project's Service API tab, subscribe to IoT Core and IR Control Hub Open Service, then try again.",
   "error.detail.tuya_permission_denied": "Tuya denied access. Check that the hub ID is right, that your Smart Life account is linked to this cloud project (Devices > Link App Account) and that the data center matches it.",
-  "setup.hubs.offline_meta": "Offline · {id}"
+  "setup.hubs.offline_meta": "Offline · {id}",
+  "error.detail.scan_busy": "A search is still running. Wait a moment and try again."
 }

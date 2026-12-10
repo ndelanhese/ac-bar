@@ -44,10 +44,11 @@ pub enum IpcMsg {
     OnboardingComplete,
     /// Reply `onProbe({ok: "reachable"|"asked"} | {err})`.
     LocalNetworkProbe,
-    /// Setup "Find my air conditioner": reply `onDiscovered({ok: [unit]} | {err})`. One scan at a
-    /// time; a second request while one runs is ignored.
-    DiscoverMidea(NoPayload),
-    /// Setup "Find my hubs": reply `onHubs({ok: [hub]} | {err})`. Carries the typed Tuya
+    /// Setup "Find my air conditioner": reply `onDiscovered({id, ok: [unit]} | {id, err})`, `id`
+    /// echoed from the request. One scan at a time: a request that arrives while one runs gets
+    /// `{id, err: scan_busy}` at once.
+    DiscoverMidea(ScanId),
+    /// Setup "Find my hubs": reply `onHubs({id, ok: [hub]} | {id, err})`, same rules. Carries the typed Tuya
     /// credentials once (blank: use the Keychain); they are never sent back.
     TuyaListHubs(HubsRequest),
 }
@@ -58,11 +59,29 @@ pub struct LoginItemSet {
     pub enabled: bool,
 }
 
-/// A message that carries nothing: any field besides `type` is rejected (a unit variant would
-/// silently accept them).
+/// A scan request: only its id, echoed in the reply so the UI can drop a stale one. Any other
+/// field is rejected.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct NoPayload {}
+pub struct ScanId {
+    pub id: u32,
+}
+
+/// Detail tokens of this module; each has an `error.detail.<token>` locale key.
+pub const DETAIL_TOKENS: &[&str] = &["scan_busy"];
+
+/// `{id, ok}` / `{id, err}`: the reply to a scan request.
+pub fn scan_reply<T: serde::Serialize>(id: u32, r: Result<T, ErrorInfo>) -> Value {
+    match r {
+        Ok(v) => serde_json::json!({ "id": id, "ok": v }),
+        Err(e) => serde_json::json!({ "id": id, "err": e }),
+    }
+}
+
+/// The reply to a scan request that arrived while the same kind of scan was running.
+pub fn scan_busy(id: u32) -> Value {
+    scan_reply::<()>(id, Err(bad("scan_busy")))
+}
 
 impl IpcMsg {
     /// Kind only, for logs: never the payload (setup messages carry secrets).
