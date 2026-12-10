@@ -459,6 +459,15 @@ pub fn v2_decode(packet: &[u8]) -> Result<Vec<u8>, ErrorInfo> {
     if !enc.len().is_multiple_of(16) {
         return Err(bad("bad_length"));
     }
+    ecb_decrypt_unpad(enc).ok_or_else(|| bad("bad_padding"))
+}
+
+/// AES-128-ECB under md5(SIGN_KEY), then PKCS7 unpad (msmart `Security.decrypt_aes`). `None` for
+/// an empty or unaligned input or bad padding. Also decrypts UDP discovery replies.
+pub(crate) fn ecb_decrypt_unpad(enc: &[u8]) -> Option<Vec<u8>> {
+    if enc.is_empty() || !enc.len().is_multiple_of(16) {
+        return None;
+    }
     let c = ecb128();
     let mut out = Vec::with_capacity(enc.len());
     for chunk in enc.as_chunks::<16>().0 {
@@ -467,12 +476,12 @@ pub fn v2_decode(packet: &[u8]) -> Result<Vec<u8>, ErrorInfo> {
         c.decrypt_block(&mut b);
         out.extend_from_slice(&b);
     }
-    let pad = *out.last().ok_or_else(|| bad("bad_padding"))? as usize;
+    let pad = *out.last()? as usize;
     if pad == 0 || pad > 16 || out[out.len() - pad..].iter().any(|&b| b as usize != pad) {
-        return Err(bad("bad_padding"));
+        return None;
     }
     out.truncate(out.len() - pad);
-    Ok(out)
+    Some(out)
 }
 
 // ---------- V3 (8370) ----------

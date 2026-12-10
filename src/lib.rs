@@ -1,6 +1,7 @@
 pub mod config;
 pub mod demo;
 pub mod diagnose;
+pub mod discovery;
 pub mod drivers;
 pub mod i18n;
 pub mod ipc;
