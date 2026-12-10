@@ -70,6 +70,10 @@ struct Slot {
     /// Temp of a SetTemp still inside its window or in flight; overrides `temp_c` of every
     /// state cached or returned for this AC so a stale device read never reverts it.
     pending_temp: Option<u8>,
+    /// What the UI was last told for this AC: the last snapshot result (`Ok` or `Err`), or the
+    /// last successful command result. A failed command leaves it alone (the UI rolls back to
+    /// it). Read by `cached_views`, with `pending_temp` overlaid on read.
+    view: Option<Result<AcState, ErrorInfo>>,
 }
 
 impl Slot {
@@ -95,6 +99,20 @@ struct Entry {
     /// `Err` = this AC could not be built (e.g. missing secret); it reports that in the snapshot.
     backend: BackendResult,
     shared: Arc<Shared>,
+}
+
+impl Entry {
+    fn view(&self, state: Result<AcState, ErrorInfo>) -> AcView {
+        AcView {
+            id: self.cfg.id.clone(),
+            name: self.cfg.name.clone(),
+            kind: match self.cfg.kind {
+                Kind::Midea { .. } => KindTag::Midea,
+                Kind::TuyaIr { .. } => KindTag::TuyaIr,
+            },
+            state,
+        }
+    }
 }
 
 pub struct Service {
@@ -199,17 +217,30 @@ impl Service {
                 slot.last = Some(s.clone());
                 s
             });
-            AcView {
-                id: e.cfg.id.clone(),
-                name: e.cfg.name.clone(),
-                kind: match e.cfg.kind {
-                    Kind::Midea { .. } => KindTag::Midea,
-                    Kind::TuyaIr { .. } => KindTag::TuyaIr,
-                },
-                state,
+            if e.backend.is_ok() {
+                e.shared.slot.lock().unwrap().view = Some(state.clone());
             }
+            e.view(state)
         }))
         .await
+    }
+
+    /// Every AC's last known view, with no I/O (after a command: no extra Midea session).
+    /// `None` when some AC has never been read: the caller takes a live `snapshot` instead.
+    pub fn cached_views(&self) -> Option<Vec<AcView>> {
+        self.entries
+            .iter()
+            .map(|e| {
+                let state = match &e.backend {
+                    Err(err) => Err(err.clone()),
+                    Ok(_) => {
+                        let slot = e.shared.slot.lock().unwrap();
+                        slot.view.clone()?.map(|s| slot.overlay(s))
+                    }
+                };
+                Some(e.view(state))
+            })
+            .collect()
     }
 
     /// Only `SetTemp` is debounced: a superseded call returns the optimistic state without
@@ -232,6 +263,7 @@ impl Service {
             let mut slot = shared.slot.lock().unwrap();
             let result = slot.overlay(result);
             slot.last = Some(result.clone());
+            slot.view = Some(Ok(result.clone()));
             return Ok(result);
         }
         let cached = shared.slot.lock().unwrap().last.clone();
@@ -273,6 +305,7 @@ impl Service {
                 Ok(s) => {
                     let s = slot.overlay(s);
                     slot.last = Some(s.clone());
+                    slot.view = Some(Ok(s.clone()));
                     Ok(s)
                 }
                 Err(err) => {

@@ -408,3 +408,76 @@ async fn corrupt_or_empty_state_json_is_quarantined_and_service_still_builds() {
         assert!(ac_bar::store::StateStore::load(&path).unwrap().get("k").is_some());
     }
 }
+
+/// "a" is a Tuya IR AC, "m" a Midea AC; both fakes count their gets.
+fn mixed(a: Arc<Fake>, m: Arc<Fake>) -> Service {
+    let mut c = cfg(&["a", "m"]);
+    c.acs[1].kind = Kind::Midea {
+        host: "192.168.1.50".into(),
+        device_id: 1,
+    };
+    let map: HashMap<String, Arc<dyn AcBackend>> = [
+        ("a".to_string(), a as Arc<dyn AcBackend>),
+        ("m".to_string(), m as Arc<dyn AcBackend>),
+    ]
+    .into();
+    Service::with_backends(c, map).with_debounce(Duration::from_millis(400))
+}
+
+#[tokio::test]
+async fn cached_views_after_a_command_do_no_io_and_show_the_new_state() {
+    // After a command the UI is refreshed from cache: no extra Midea session per click.
+    let (a, m) = (Fake::ok(), Fake::ok());
+    let svc = mixed(a.clone(), m.clone());
+    assert!(svc.cached_views().is_none(), "nothing known yet: caller takes a live snapshot");
+    svc.snapshot().await;
+    svc.command("a", Command::SetPower(true)).await.unwrap();
+    let (gets_a, gets_m, sent_m) = (a.gets(), m.gets(), m.sent().len());
+    let views = svc.cached_views().expect("every AC has a known view");
+    assert_eq!((a.gets(), m.gets(), m.sent().len()), (gets_a, gets_m, sent_m), "no driver calls");
+    assert_eq!(m.gets(), 1, "the Midea unit was read once (the snapshot), not again");
+    let ids: Vec<_> = views.iter().map(|v| v.id.as_str()).collect();
+    assert_eq!(ids, ["a", "m"]);
+    assert_eq!(views[1].kind, KindTag::Midea);
+    assert!(views[0].state.as_ref().unwrap().power, "shows the command's result");
+    assert!(views[1].state.is_ok());
+}
+
+#[tokio::test]
+async fn cached_views_keep_a_failing_ac_failing() {
+    let (a, b) = (Fake::ok(), Fake::failing());
+    let svc = service(vec![("a", a.clone()), ("b", b.clone())]);
+    svc.snapshot().await;
+    svc.command("a", Command::SetPower(true)).await.unwrap();
+    let views = svc.cached_views().unwrap();
+    assert_eq!(views[1].state.as_ref().unwrap_err().code, ErrorCode::Unreachable);
+    assert_eq!(b.gets(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn cached_views_show_the_pending_temp() {
+    let a = Fake::ok();
+    let svc = service(vec![("a", a.clone())]);
+    svc.snapshot().await;
+    let (_, views) = tokio::join!(svc.command("a", Command::SetTemp(19)), async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        svc.cached_views().unwrap()
+    });
+    assert_eq!(temp(&views[0].state), 19);
+    assert_eq!(a.gets(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn cold_cache_set_temp_get_serializes_with_a_snapshot() {
+    // T8 mutation a2: the get() a cold-cache SetTemp does for its base state holds the per-AC
+    // send_lock, so it never overlaps a snapshot's get on the same AC (Midea: one connection).
+    let fake = Fake::slow_io(Duration::from_millis(100), Duration::from_millis(100));
+    let svc = service(vec![("a", fake.clone())]);
+    let (r, _) = tokio::join!(svc.command("a", Command::SetTemp(21)), async {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        svc.snapshot().await
+    });
+    r.unwrap();
+    assert_eq!(fake.gets(), 2);
+    assert!(!fake.overlapped.load(Ordering::SeqCst), "get/get overlapped on one AC");
+}
