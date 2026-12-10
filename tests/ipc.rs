@@ -257,10 +257,14 @@ fn onboarding_ipc_messages_validated() {
     ] {
         assert!(ipc::parse(bad).is_err(), "accepted: {bad}");
     }
-    // Same size cap as every other non-setup message.
-    let big = format!(
-        r#"{{"type":"login_item_set","enabled":true,"_":"{}"}}"#,
-        "x".repeat(MAX_MESSAGE_LEN)
-    );
-    assert!(ipc::parse(&big).is_err());
+    // Same size cap as every other non-setup message (whitespace padding is valid JSON, so
+    // only the cap can reject it).
+    for msg in [
+        r#"{"type":"login_item_set","enabled":true"#,
+        r#"{"type":"local_network_probe""#,
+    ] {
+        let big = format!("{msg}{}}}", " ".repeat(MAX_MESSAGE_LEN));
+        let err = ipc::parse(&big).unwrap_err();
+        assert_eq!(err.detail.as_deref(), Some("ipc_too_large"), "{msg}");
+    }
 }
