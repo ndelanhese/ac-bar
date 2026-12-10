@@ -13,7 +13,7 @@
 //   onboarding=1    first run: the welcome screens open at load
 //   login=          enabled | requires_approval (after set) | denied (set fails) | unbundled
 //                   (default: not registered; set succeeds)
-//   probe=          asked (default) | reachable | denied (no_route) | timeout | nolan | slow
+//   probe=          asked (default) | denied (no_route) | timeout | nolan | slow
 // window.__mock.sent holds every message the UI posted (for counting debounced commands).
 (function () {
   if (window.ipc) return;
@@ -159,7 +159,6 @@
       reply(function () {
         const r = {
           asked: { ok: 'asked' },
-          reachable: { ok: 'reachable' },
           denied: { err: { code: 'unreachable', detail: 'no_route' } },
           timeout: { err: { code: 'unreachable', detail: 'connect_timeout' } },
           nolan: { err: { code: 'unreachable', detail: 'no_local_network' } },

@@ -349,7 +349,8 @@
       case 'probe_result': {
         if (s.probe !== 'busy') return s;
         const r = ev.result || {};
-        return r.ok ? to({ probe: r.ok, probeErr: null }) : to({ probe: 'failed', probeErr: r.err || {} });
+        // Informational only: the probe can say the alert was asked for, never that an AC answered.
+        return r.ok ? to({ probe: 'asked', probeErr: null }) : to({ probe: 'failed', probeErr: r.err || {} });
       }
       default:
         return s;
@@ -364,7 +365,7 @@
   function onboardingPrimary(s) {
     if (s.step === 'welcome') return 'start';
     if (s.step === 'login') return (s.login === 'enabled' || s.login === 'requires_approval') && !s.loginErr ? 'continue' : 'enable';
-    if (s.step === 'network') return s.probe === 'failed' ? 'retry' : s.probe === 'reachable' || s.probe === 'asked' ? 'continue' : 'allow';
+    if (s.step === 'network') return s.probe === 'failed' ? 'retry' : s.probe === 'asked' ? 'continue' : 'allow';
     return 'setup';
   }
 
@@ -373,8 +374,27 @@
     if (err && err.detail) return 'error.detail.' + err.detail;
     if (status === 'enabled') return 'login.status.enabled';
     if (status === 'requires_approval') return 'login.status.requires_approval';
-    if (status === 'not_found') return 'error.detail.login_item_not_found';
     return null;
+  }
+
+  // Errors from the app copy itself (not a bundle, run from the disk image): nothing to toggle.
+  const LOGIN_CHECK_ERRORS = ['login_item_not_bundled', 'login_item_not_installed'];
+
+  // The Settings switch. `busy`: a read or a change is in flight; `want`: the value the user just
+  // asked for (shown right away, the reply has the truth). not_found without an error stays
+  // usable: macOS can report it before the first registration.
+  function loginSwitch(status, err, busy, want) {
+    const on = busy && typeof want === 'boolean' ? want : status === 'enabled' || status === 'requires_approval';
+    const blocked = !!(err && LOGIN_CHECK_ERRORS.indexOf(err.detail) >= 0);
+    return { on: on, disabled: !!busy || blocked };
+  }
+
+  // Requests to send each time the popover is shown, for the current view: the login item state
+  // can change in System Settings while the popover is hidden.
+  function showRequests(view) {
+    if (view === 'setup') return [{ type: 'setup_get' }, { type: 'login_item_get' }];
+    if (view === 'onboarding') return [{ type: 'login_item_get' }];
+    return [];
   }
 
   window.acbarLogic = {
@@ -383,6 +403,8 @@
     onboardingProgress: onboardingProgress,
     onboardingPrimary: onboardingPrimary,
     loginNote: loginNote,
+    loginSwitch: loginSwitch,
+    showRequests: showRequests,
     MIN_TEMP: MIN_TEMP,
     MAX_TEMP: MAX_TEMP,
     FANS: FANS,

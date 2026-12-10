@@ -644,6 +644,9 @@ html.mock .popover { max-height: none; }
 .ob-result[data-kind="warn"] .ob-result-text::before { background: var(--mode-heat); }
 .ob-result[data-kind="error"] .ob-result-text { color: var(--danger); }
 .ob-result[data-kind="error"] .ob-result-text::before { background: var(--danger); }
+/* Empty result: the live region stays rendered (so later text is announced), just takes no space. */
+.ob-result.is-empty { gap: 0; }
+.ob-result.is-empty .ob-result-text::before { display: none; }
 .ob-result-hint { font-size: var(--fs-micro); line-height: 1.4; letter-spacing: 0.01em; color: var(--text-2); text-wrap: pretty; overflow-wrap: anywhere; }
 .ob-foot {
   display: flex; align-items: center; justify-content: flex-end; gap: var(--s2);

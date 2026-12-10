@@ -69,7 +69,8 @@ test('login requires approval or fails: stays, shows it, offers to go on', () =>
   assert.equal(L.loginNote(s.login, s.loginErr), 'error.detail.login_item_not_installed');
   assert.equal(L.loginNote('enabled', null), 'login.status.enabled');
   assert.equal(L.loginNote('not_registered', null), null);
-  assert.equal(L.loginNote('not_found', null), 'error.detail.login_item_not_found');
+  // macOS can say not_found before the first registration: no error, so no scary note.
+  assert.equal(L.loginNote('not_found', null), null);
 });
 
 test('denied probe: one result per click, retry is user driven, never loops', () => {
@@ -83,9 +84,10 @@ test('denied probe: one result per click, retry is user driven, never loops', ()
   // Going on anyway is allowed.
   assert.equal(run([{ type: 'next' }], s).step, 'setup');
   // A stray late result (no probe running) changes nothing.
-  assert.equal(run([{ type: 'probe_result', result: { ok: 'reachable' } }], s), s);
+  assert.equal(run([{ type: 'probe_result', result: { ok: 'asked' } }], s), s);
+  // The probe only ever says the alert was asked for, never that an AC was reached.
   s = run([{ type: 'probe_start' }, { type: 'probe_result', result: { ok: 'reachable' } }], s);
-  assert.equal(s.probe, 'reachable');
+  assert.equal(s.probe, 'asked');
   assert.equal(s.probeErr, null);
 });
 
@@ -107,4 +109,29 @@ test('restart resets everything (Run welcome again)', () => {
 test('done state ignores further events', () => {
   const s = run([{ type: 'skip' }]);
   assert.equal(run([{ type: 'next' }, { type: 'probe_start' }], s), s);
+});
+
+test('Start at login switch: enabled on not_found, disabled only for check errors or while busy', () => {
+  const sw = (status, err, busy, want) => plain(L.loginSwitch(status, err, busy, want));
+  // not_found without an error: macOS may report it before the first registration.
+  assert.deepEqual(sw('not_found', null, false), { on: false, disabled: false });
+  assert.deepEqual(sw('not_registered', null, false), { on: false, disabled: false });
+  assert.deepEqual(sw('enabled', null, false), { on: true, disabled: false });
+  assert.deepEqual(sw('requires_approval', null, false), { on: true, disabled: false });
+  // The app copy cannot use login items: nothing to toggle.
+  assert.deepEqual(sw('not_found', { code: 'io', detail: 'login_item_not_bundled' }, false), { on: false, disabled: true });
+  assert.deepEqual(sw('not_found', { code: 'io', detail: 'login_item_not_installed' }, false), { on: false, disabled: true });
+  // A failed change can be tried again.
+  assert.deepEqual(sw('not_registered', { code: 'io', detail: 'login_item_denied' }, false), { on: false, disabled: false });
+  // While a change is in flight, show what the user asked for (optimistic), disabled.
+  assert.deepEqual(sw('not_registered', null, true, true), { on: true, disabled: true });
+  assert.deepEqual(sw('enabled', null, true, false), { on: false, disabled: true });
+  // While the state is being read (no wanted value yet), keep the last known state, disabled.
+  assert.deepEqual(sw(null, null, true), { on: false, disabled: true });
+});
+
+test('every show re-reads the login item state on Settings and the welcome', () => {
+  assert.deepEqual(plain(L.showRequests('setup')), [{ type: 'setup_get' }, { type: 'login_item_get' }]);
+  assert.deepEqual(plain(L.showRequests('onboarding')), [{ type: 'login_item_get' }]);
+  assert.deepEqual(plain(L.showRequests('main')), []);
 });

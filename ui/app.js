@@ -463,7 +463,8 @@
       post({ type: 'get_state' });
       // The host forgets the open setup view on hide: re-register it so a service build
       // that finishes while it is showing refreshes the secret states (form edits are kept).
-      if (view === 'setup') post({ type: 'setup_get' });
+      // The login item state may have changed in System Settings meanwhile: read it again too.
+      L.showRequests(view).forEach(post);
     },
     // The host calls this each time it hides the window (Esc, blur, hide message). A
     // pending temperature is sent now rather than left to a timer in a hidden WebView.

@@ -38,6 +38,7 @@
 
     let state = L.onboardingInit();
     let loginBusy = false;
+    let loginWant = null; // the value the user just asked for (Settings switch), while busy
     let lastLogin = { status: null, err: null }; // what the system said last (Settings row)
 
     // error.detail.<token> when the locale has it, else the generic message for the code.
@@ -71,8 +72,7 @@
         link = needsLoginItemsLink(state.login, state.loginErr);
       } else if (state.step === 'network') {
         if (state.probe === 'busy') text = t('onboarding.network.checking');
-        if (state.probe === 'reachable') { text = t('onboarding.network.reachable'); kind = 'ok'; }
-        if (state.probe === 'asked') { text = t('onboarding.network.asked'); kind = 'ok'; }
+        if (state.probe === 'asked') text = t('onboarding.network.asked');
         if (state.probe === 'failed') {
           const err = state.probeErr || {};
           text = errorText(err);
@@ -86,8 +86,10 @@
       els.resultHint.textContent = hint;
       els.resultHint.hidden = !hint;
       els.openLogin.hidden = !link;
+      // The live region itself always stays in the tree (only its text changes), so screen
+      // readers announce each new result; CSS hides it while empty.
       els.result.dataset.kind = kind;
-      els.result.hidden = !text;
+      els.result.classList.toggle('is-empty', !text);
     }
 
     function render() {
@@ -173,10 +175,9 @@
 
     function renderSwitch() {
       const s = lastLogin.status;
-      const on = s === 'enabled' || s === 'requires_approval';
-      els.sw.setAttribute('aria-checked', String(on));
-      const unavailable = s === 'not_found' || s === null;
-      els.sw.setAttribute('aria-disabled', String(loginBusy || unavailable));
+      const view = L.loginSwitch(s, lastLogin.err, loginBusy, loginWant);
+      els.sw.setAttribute('aria-checked', String(view.on));
+      els.sw.setAttribute('aria-disabled', String(view.disabled));
       const key = L.loginNote(s, lastLogin.err);
       els.swNote.hidden = !key;
       els.swNote.textContent = key ? t(key) : '';
@@ -187,10 +188,9 @@
     els.sw.addEventListener('click', function () {
       if (els.sw.getAttribute('aria-disabled') === 'true') return;
       loginBusy = true;
-      const want = els.sw.getAttribute('aria-checked') !== 'true';
-      els.sw.setAttribute('aria-checked', String(want)); // optimistic; the reply has the truth
-      renderSwitch();
-      post({ type: 'login_item_set', enabled: want });
+      loginWant = els.sw.getAttribute('aria-checked') !== 'true';
+      renderSwitch(); // optimistic; the reply has the truth
+      post({ type: 'login_item_set', enabled: loginWant });
     });
     [els.swOpen, els.openLogin].forEach(function (b) {
       b.addEventListener('click', function () { post({ type: 'login_item_open_settings' }); });
@@ -205,19 +205,22 @@
       start: function () {
         state = L.onboardingInit();
         loginBusy = false;
+        loginWant = null;
         render();
         post({ type: 'login_item_get' });
       },
       focus: function () { els.title.focus(); },
       // Settings opened: ask the system again (the user may have changed it there).
       refreshLogin: function () {
-        lastLogin = { status: null, err: null };
+        loginBusy = true; // reading; the reply re-enables the switch
+        loginWant = null;
         renderSwitch();
         post({ type: 'login_item_get' });
       },
       onLoginItem: function (r) {
         const v = r || {};
         loginBusy = false;
+        loginWant = null;
         lastLogin = { status: v.status || null, err: v.err || null };
         renderSwitch();
         state = L.onboardingReduce(state, { type: 'login_result', status: v.status, err: v.err });
