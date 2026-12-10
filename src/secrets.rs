@@ -68,7 +68,7 @@ pub fn exists(name: &str) -> Result<bool, ErrorInfo> {
 
 /// All secrets read in one pass, so a service build asks the Keychain at most once per item
 /// and stops at the first denial (RF 5: one prompt, never a loop). Items after a failure are
-/// not attempted and report that same failure. No `Debug`: it holds secret values.
+/// not attempted and report that same failure (their state is unknown, not "missing"). No `Debug`: it holds secret values.
 pub struct Snapshot(HashMap<&'static str, Result<String, ErrorInfo>>);
 
 impl Snapshot {
@@ -99,8 +99,14 @@ impl Snapshot {
         self.0.get(name).cloned().unwrap_or_else(|| Err(map_err(Error::NoEntry)))
     }
 
-    pub fn is_set(&self, name: &str) -> bool {
-        matches!(self.0.get(name), Some(Ok(_)))
+    /// `Some(true)`: stored. `Some(false)`: read, and really not there. `None`: not known
+    /// (the Keychain failed on it or on an earlier item, or it was never read).
+    pub fn stored(&self, name: &str) -> Option<bool> {
+        match self.0.get(name)? {
+            Ok(_) => Some(true),
+            Err(e) if e.detail.as_deref() == Some("no_entry") => Some(false),
+            Err(_) => None,
+        }
     }
 
     /// The Keychain failure (denied/unavailable) that stopped the pass, if any.

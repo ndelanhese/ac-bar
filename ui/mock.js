@@ -6,10 +6,10 @@
 //   scenario=       loading | setup | unreachable | fail (commands answer with onError) |
 //                   empty (no ACs configured: onState([])) | auth (a row with an auth error)
 //   view=setup      open the setup screen at load
-//   config=fresh    setup: nothing configured, no secrets saved (default: configured, saved)
+//   config=fresh    setup: nothing configured, secrets unset (default: configured, secrets set)
 //   remotes=        slow | fail | auth | none  (Load remotes reply)
 //   save=           fail (token_length) | keychain (no_storage_access) | slow
-//   banner=         demo | config | keychain  (setup banner)
+//   banner=         demo | config | keychain  (setup banner; keychain = secret states unknown)
 // window.__mock.sent holds every message the UI posted (for counting debounced commands).
 (function () {
   if (window.ipc) return;
@@ -50,9 +50,10 @@
             { name: 'Office', hub_id: 'eb1a2b3c4d5e6f7a8b9c', remote_id: 'rm-samsung' },
           ],
         },
-    secrets: fresh
-      ? { midea_token: false, midea_key: false, tuya_access_id: false, tuya_secret: false }
-      : { midea_token: true, midea_key: true, tuya_access_id: true, tuya_secret: true },
+    // Keychain denied: the host could not read the items, so their state is unknown.
+    secrets: (function (state) {
+      return { midea_token: state, midea_key: state, tuya_access_id: state, tuya_secret: state };
+    })(params.get('banner') === 'keychain' ? 'unknown' : fresh ? 'unset' : 'set'),
     regions: REGIONS,
     config_error: params.get('banner') === 'config' ? 'config_parse' : null,
     keychain_error: params.get('banner') === 'keychain' ? { code: 'setup_needed', detail: 'no_storage_access' } : null,
@@ -123,7 +124,7 @@
         if (saveMode === 'keychain') return window.acbar.onSetupResult({ err: { code: 'setup_needed', detail: 'no_storage_access' } });
         if (msg.midea) setupView.config.midea = msg.midea;
         setupView.config.tuya = msg.tuya;
-        Object.keys(msg.secrets).forEach(function (k) { setupView.secrets[k] = true; });
+        Object.keys(msg.secrets).forEach(function (k) { setupView.secrets[k] = 'set'; });
         window.acbar.onSetupResult({ ok: true });
       }, saveMode === 'slow' ? 60000 : 700);
     } else if (msg.type === 'hide') {

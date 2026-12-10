@@ -72,6 +72,8 @@
   "setup.hint.key": "64 characters, 0–9 and a–f.",
   "setup.hint.hub_ids": "Two IR blasters? Separate their IDs with commas.",
   "setup.secret.saved": "Saved. Leave blank to keep it.",
+  "setup.secret.unknown": "Stored value unknown. Leave blank to keep it.",
+  "setup.secret.unknown_short": "Unknown",
   "setup.secret.show": "Show",
   "setup.secret.hide": "Hide",
   "setup.secret.toggle": "Show {field}",

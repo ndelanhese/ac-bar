@@ -162,3 +162,15 @@ fn every_locale_file_matches_en_and_is_registered() {
         assert_eq!(resolve(&tag).tag(), tag, "{tag} is not registered in src/i18n.rs LOCALES");
     }
 }
+
+#[test]
+fn secret_unknown_key_in_every_locale() {
+    // Neutral wording for a secret whose Keychain state could not be read.
+    for (loc, m) in both() {
+        for key in ["setup.secret.unknown", "setup.secret.unknown_short"] {
+            let v = m.get(key).unwrap_or_else(|| panic!("{loc} lacks {key}"));
+            assert!(!v.trim().is_empty());
+            assert_ne!(Some(v), m.get("setup.secret.saved"), "{loc}: unknown must not claim saved");
+        }
+    }
+}

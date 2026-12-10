@@ -156,3 +156,14 @@ fn ipc_setup_messages_get_a_larger_cap_only() {
     let huge = format!(r#"{{"type":"setup_save","tuya_base_url":"{}"}}"#, "x".repeat(MAX_SETUP_MESSAGE_LEN));
     assert_eq!(ipc::parse(&huge).unwrap_err().detail.as_deref(), Some("ipc_too_large"));
 }
+
+#[test]
+fn setup_close_parses() {
+    let msg = ipc::parse(r#"{"type":"setup_close"}"#).unwrap();
+    assert_eq!(msg, IpcMsg::SetupClose);
+    assert_eq!(msg.kind(), "setup_close");
+    // Not a setup form: the small cap applies.
+    let pad = "x".repeat(ipc::MAX_MESSAGE_LEN);
+    let big = format!(r#"{{"type":"setup_close","_":"{pad}"}}"#);
+    assert!(ipc::parse(&big).is_err());
+}

@@ -14,6 +14,7 @@ const L = load();
 
 const TOKEN = 'a1'.repeat(64);
 const KEY = 'b2'.repeat(32);
+const UNSET = { midea_token: 'unset', midea_key: 'unset', tuya_access_id: 'unset', tuya_secret: 'unset' };
 const ok = { ok: { power: true, temp_c: 24, mode: 'cool', fan: 'auto', source: 'live' } };
 
 // ---------- R14 ----------
@@ -79,7 +80,8 @@ test('R14.8 constants live in one place', () => {
 // ---------- Setup ----------
 
 test('hex validation: token 128 and key 64 hex chars, trimmed, any case', () => {
-  const v = (f, x, set) => L.validateField(f, x, { secretsSet: { midea_token: !!set, midea_key: !!set } });
+  const st = (set) => (set ? 'set' : 'unset');
+  const v = (f, x, set) => L.validateField(f, x, { secrets: { midea_token: st(set), midea_key: st(set) } });
   assert.equal(v('midea.token', TOKEN), null);
   assert.equal(v('midea.token', '  ' + TOKEN.toUpperCase() + '\n'), null);
   assert.equal(v('midea.token', 'zz' + TOKEN.slice(2)), 'token_not_hex');
@@ -91,7 +93,7 @@ test('hex validation: token 128 and key 64 hex chars, trimmed, any case', () => 
 });
 
 test('field validation tokens match the Rust ones', () => {
-  const v = (f, x) => L.validateField(f, x, { secretsSet: {} });
+  const v = (f, x) => L.validateField(f, x, { secrets: UNSET });
   assert.equal(v('midea.host', '192.168.1.50'), null);
   assert.equal(v('midea.host', 'fe80::1'), null);
   assert.equal(v('midea.host', '192.168.1.256'), 'host_invalid');
@@ -109,6 +111,41 @@ test('field validation tokens match the Rust ones', () => {
   assert.equal(v('tuya.hub_ids', '../x'), 'hub_id_invalid');
   assert.equal(v('tuya.hub_ids', ''), 'hub_id_invalid');
   assert.equal(v('tuya.hub_ids', 'a,b,c,d,e'), 'hub_id_invalid');
+});
+
+test('blank_secret_allowed_when_status_unknown_or_set', () => {
+  // After a Keychain denial the host cannot tell: a blank field means "keep what is stored".
+  for (const state of ['set', 'unknown']) {
+    const secrets = { midea_token: state, midea_key: state, tuya_access_id: state, tuya_secret: state };
+    for (const f of ['midea.token', 'midea.key', 'tuya.access_id', 'tuya.access_secret']) {
+      assert.equal(L.validateField(f, '  ', { secrets }), null, f + ' ' + state);
+    }
+    const f = form({
+      midea: { name: 'Living', host: '192.168.1.5', device_id: '151732605164864', token: '', key: '' },
+      tuya: { access_id: '', access_secret: '', hub_ids: 'hubA' },
+    });
+    assert.deepEqual(plain(L.validateForm(f, secrets)), {}, state);
+    // Sent blank (absent): the host keeps the stored value or answers with a typed error.
+    assert.deepEqual(plain(L.buildSaveRequest(f)).secrets, {});
+  }
+  // No status yet (before the host answered) counts as unknown, never as unset.
+  assert.equal(L.validateField('midea.token', '', { secrets: {} }), null);
+  // A typed value is still checked whatever the status.
+  assert.equal(L.validateField('midea.token', 'zz', { secrets: { midea_token: 'unknown' } }), 'token_not_hex');
+});
+
+test('blank_secret_rejected_only_when_unset', () => {
+  const cases = [
+    ['midea.token', 'midea_token', 'token_missing'],
+    ['midea.key', 'midea_key', 'key_missing'],
+    ['tuya.access_id', 'tuya_access_id', 'access_id_missing'],
+    ['tuya.access_secret', 'tuya_secret', 'access_secret_missing'],
+  ];
+  for (const [field, key, token] of cases) {
+    assert.equal(L.validateField(field, '', { secrets: { [key]: 'unset' } }), token);
+    assert.equal(L.validateField(field, '', { secrets: { [key]: 'unknown' } }), null);
+    assert.equal(L.validateField(field, '', { secrets: { [key]: 'set' } }), null);
+  }
 });
 
 test('parseHubIds splits on commas/spaces and dedupes', () => {
@@ -136,7 +173,7 @@ test('validateForm reports every invalid field and is empty for a good form', ()
     remotes: [{ hub_id: 'hubA', id: 'r1', label: 'P', selected: true, name: '' }],
     tuya: { access_id: '', access_secret: 'sec', hub_ids: '' },
   });
-  assert.deepEqual(plain(L.validateForm(bad, {})), {
+  assert.deepEqual(plain(L.validateForm(bad, UNSET)), {
     'midea.name': 'name_missing',
     'midea.host': 'host_invalid',
     'midea.token': 'token_not_hex',

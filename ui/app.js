@@ -345,6 +345,7 @@
     if (view !== 'setup') return;
     showView('main');
     els.settings.focus();
+    post({ type: 'setup_close' });
     post({ type: 'get_state' });
   }
 
@@ -428,6 +429,9 @@
       playEntrance();
       startTicker();
       post({ type: 'get_state' });
+      // The host forgets the open setup view on hide: re-register it so a service build
+      // that finishes while it is showing refreshes the secret states (form edits are kept).
+      if (view === 'setup') post({ type: 'setup_get' });
     },
     // The host calls this each time it hides the window (Esc, blur, hide message). A
     // pending temperature is sent now rather than left to a timer in a hidden WebView.

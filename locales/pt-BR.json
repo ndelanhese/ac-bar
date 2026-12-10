@@ -72,6 +72,8 @@
   "setup.hint.key": "64 caracteres, 0–9 e a–f.",
   "setup.hint.hub_ids": "Dois emissores infravermelhos? Separe os IDs com vírgulas.",
   "setup.secret.saved": "Salvo. Deixe em branco para manter.",
+  "setup.secret.unknown": "Valor salvo desconhecido. Deixe em branco para mantê-lo.",
+  "setup.secret.unknown_short": "Desconhecido",
   "setup.secret.show": "Mostrar",
   "setup.secret.hide": "Ocultar",
   "setup.secret.toggle": "Mostrar {field}",

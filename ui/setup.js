@@ -1,7 +1,7 @@
 // Setup screen controller (second view of the popover). Exposed as window.acbarSetup.create.
 // Host -> JS (routed by app.js): onSetup(view), onRemotes(result), onSetupResult(result).
-// JS -> host: setup_get, setup_load_remotes, setup_save. Secrets go to the host once, on
-// Load remotes / Save; the host only ever answers with "is set" booleans.
+// JS -> host: setup_get, setup_close, setup_load_remotes, setup_save. Secrets go to the host once, on
+// Load remotes / Save; the host only ever answers with set/unset/unknown states.
 (function () {
   const L = window.acbarLogic;
 
@@ -32,7 +32,9 @@
       'tuya.hub_ids': $('f-hubs'),
     };
 
-    let secretsSet = {};
+    // { midea_token: 'set' | 'unset' | 'unknown', ... }; {} (= unknown) until the host answers.
+    let secretStates = {};
+    let keychainError = null;
     let regions = [];
     let remotes = []; // [{hub_id, id, label, selected, name}]
     let mideaName = '';
@@ -94,7 +96,7 @@
 
     // Same rules as Save (a section left completely empty is not an error).
     function validateOne(field) {
-      const all = L.validateForm(readForm(), secretsSet);
+      const all = L.validateForm(readForm(), secretStates);
       const token = Object.prototype.hasOwnProperty.call(all, field) ? all[field] : null;
       setFieldError(field, token);
       return token;
@@ -107,7 +109,7 @@
       if (field === 'tuya.hub_ids' && !e.target.value.trim()) return setFieldError(field, null);
       touched[field] = true;
       if (field === 'tuya.hub_ids') {
-        setFieldError(field, L.validateField(field, e.target.value, { secretsSet: secretsSet }));
+        setFieldError(field, L.validateField(field, e.target.value, { secrets: secretStates }));
         return;
       }
       validateOne(field);
@@ -122,7 +124,7 @@
       els.status.classList.remove('is-error', 'is-ok');
       const field = row.dataset.field;
       if (row.classList.contains('is-invalid')) {
-        if (field === 'tuya.hub_ids') setFieldError(field, L.validateField(field, e.target.value, { secretsSet: secretsSet }));
+        if (field === 'tuya.hub_ids') setFieldError(field, L.validateField(field, e.target.value, { secrets: secretStates }));
         else validateOne(field);
       }
       if (field.indexOf('midea.') === 0) renderRooms();
@@ -130,13 +132,35 @@
 
     // ---------- Secrets ----------
 
+    // Under a secret whose state is unknown: "leave blank to keep it", plus the banner's
+    // actionable Keychain text when the Keychain failed (created on first need).
+    function keychainNote(row, input) {
+      let note = row.querySelector('.f-keychain');
+      if (!note) {
+        note = document.createElement('p');
+        note.className = 'f-hint f-keychain';
+        note.id = input.id + '-kc';
+        row.insertBefore(note, row.querySelector('.f-error'));
+        input.setAttribute('aria-describedby', (input.getAttribute('aria-describedby') || '') + ' ' + note.id);
+      }
+      return note;
+    }
+
     function renderSecretPlaceholders() {
       els.form.querySelectorAll('[data-secret]').forEach(function (row) {
         const input = row.querySelector('input');
-        const set = !!secretsSet[row.dataset.secret];
-        row.classList.toggle('is-saved', set);
-        if (set) input.setAttribute('placeholder', t('setup.secret.saved'));
+        const state = secretStates[row.dataset.secret] || 'unknown';
+        row.classList.toggle('is-saved', state === 'set');
+        if (state === 'set') input.setAttribute('placeholder', t('setup.secret.saved'));
+        else if (state === 'unknown') input.setAttribute('placeholder', t('setup.secret.unknown_short'));
         else input.removeAttribute('placeholder');
+        const showNote = state === 'unknown';
+        if (showNote || row.querySelector('.f-keychain')) {
+          const note = keychainNote(row, input);
+          note.hidden = !showNote;
+          note.textContent = !showNote ? ''
+            : t('setup.secret.unknown') + (keychainError ? ' ' + errorText(keychainError) : '');
+        }
       });
     }
 
@@ -312,7 +336,7 @@
     function loadRemotes() {
       if (busy.load) return;
       const f = readForm();
-      const ctx = { secretsSet: secretsSet };
+      const ctx = { secrets: secretStates };
       const errs = {
         'tuya.access_id': L.validateField('tuya.access_id', f.tuya.access_id, ctx),
         'tuya.access_secret': L.validateField('tuya.access_secret', f.tuya.access_secret, ctx),
@@ -338,7 +362,7 @@
     function save() {
       if (busy.save || busy.load) return;
       const f = readForm();
-      const errs = L.validateForm(f, secretsSet);
+      const errs = L.validateForm(f, secretStates);
       els.form.querySelectorAll('[data-field]').forEach(function (row) {
         const field = row.dataset.field;
         if (field !== 'tuya.hub_ids') setFieldError(field, errs[field] || null);
@@ -379,7 +403,8 @@
 
     function onSetup(view) {
       const v = view || {};
-      secretsSet = v.secrets || {};
+      secretStates = v.secrets || {};
+      keychainError = v.keychain_error || null;
       regions = v.regions || [];
       if (!dirty || !loaded) {
         fill((v && v.config) || {});
@@ -428,7 +453,7 @@
           const input = inputs[k];
           const row = input.closest('[data-secret]');
           if (row && input.value.trim()) {
-            secretsSet[row.dataset.secret] = true;
+            secretStates[row.dataset.secret] = 'set';
             input.value = '';
           }
         });

@@ -219,15 +219,16 @@ Login Items*.
 
 **Keychain caveat:** an ad-hoc signature changes with every build. After a rebuild macOS may
 ask again whether ac-bar can use its Keychain items. Click **Always Allow**. (If you click
-Deny, the popover shows "Setup needed" and the setup screen explains how to fix it; the app
-asks only once per launch.)
+Deny, the popover shows "Setup needed" and the setup screen explains how to fix it. ac-bar
+never retries on its own: reading at launch stops at the first denied item, and after that
+each **Save** or **Load remotes** may ask once per Keychain item it needs.)
 
 ## Troubleshooting
 
 | Symptom | Likely cause | What to do |
 |---|---|---|
 | A Keychain prompt appears after every rebuild | Ad-hoc signature changed | Click **Always Allow**. Expected for local builds. |
-| "Setup needed" on every AC, or a Keychain message in the setup screen | Keychain access was denied, or the login keychain is locked | Open the setup screen and save again, then click **Always Allow**. If no prompt shows, open *Keychain Access*, search for `ac-bar`, delete the items, and save again. |
+| "Setup needed" on every AC, or a Keychain message in the setup screen | Keychain access was denied, or the login keychain is locked | Open Settings again and click **Save**, leaving the secret fields blank to keep the stored values (they show "Unknown"); click **Always Allow** when asked. If no prompt shows, unlock the login keychain, or open *Keychain Access*, search for `ac-bar`, delete the items, and save again with the token, key and Tuya credentials typed in. |
 | Midea shows "No response" | The phone app holds the only connection; wrong IP; the unit is off the network | Close the Midea app, check the IP (DHCP reservation), run `msmart-ng query <ip> --auto`. |
 | Midea shows "No response" only from the `.app` | macOS Local Network privacy | *System Settings > Privacy & Security > Local Network*: enable ac-bar. |
 | Midea "Setup needed" after saving | Token or key from another device or truncated | Re-run `msmart-ng discover <ip>` and paste the token (128 chars) and key (64 chars) again. |

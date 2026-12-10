@@ -132,13 +132,36 @@ pub struct RemotesRequest {
     pub access_secret: Option<Secret>,
 }
 
-/// Which secrets are in the Keychain. Booleans only: the UI never sees a value.
+/// What the setup screen may know about one Keychain item; never its value.
+/// `Unknown`: the Keychain failed on it (or on an earlier item) or was not read yet; a blank
+/// field then means "keep what is stored" and the host decides on Save.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretState {
+    Set,
+    Unset,
+    #[default]
+    Unknown,
+}
+
+/// Per-secret state for the setup screen. Defaults to all `Unknown` (no Keychain pass yet).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
 pub struct SecretStatus {
-    pub midea_token: bool,
-    pub midea_key: bool,
-    pub tuya_access_id: bool,
-    pub tuya_secret: bool,
+    pub midea_token: SecretState,
+    pub midea_key: SecretState,
+    pub tuya_access_id: SecretState,
+    pub tuya_secret: SecretState,
+}
+
+impl SecretStatus {
+    pub fn all(state: SecretState) -> Self {
+        SecretStatus {
+            midea_token: state,
+            midea_key: state,
+            tuya_access_id: state,
+            tuya_secret: state,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -162,7 +185,7 @@ fn io_error(detail: &str) -> ErrorInfo {
     }
 }
 
-/// One pass over the four secrets (see [`secrets::Snapshot::read`]): booleans plus the
+/// One pass over the four secrets (see [`secrets::Snapshot::read`]): their states plus the
 /// first Keychain failure, if any.
 pub fn secret_status() -> (SecretStatus, Option<ErrorInfo>) {
     let snap = secrets::Snapshot::read();
@@ -170,11 +193,16 @@ pub fn secret_status() -> (SecretStatus, Option<ErrorInfo>) {
 }
 
 pub fn status_of(snap: &secrets::Snapshot) -> SecretStatus {
+    let state = |name| match snap.stored(name) {
+        Some(true) => SecretState::Set,
+        Some(false) => SecretState::Unset,
+        None => SecretState::Unknown,
+    };
     SecretStatus {
-        midea_token: snap.is_set(secrets::MIDEA_TOKEN),
-        midea_key: snap.is_set(secrets::MIDEA_KEY),
-        tuya_access_id: snap.is_set(secrets::TUYA_ACCESS_ID),
-        tuya_secret: snap.is_set(secrets::TUYA_SECRET),
+        midea_token: state(secrets::MIDEA_TOKEN),
+        midea_key: state(secrets::MIDEA_KEY),
+        tuya_access_id: state(secrets::TUYA_ACCESS_ID),
+        tuya_secret: state(secrets::TUYA_SECRET),
     }
 }
 
@@ -225,7 +253,9 @@ fn check_cred(value: &str, field: &str) -> Result<String, ErrorInfo> {
         .ok_or_else(|| invalid(&format!("{field}_invalid")))
 }
 
-/// A typed secret is validated; a blank one must already be in the Keychain.
+/// A typed secret is validated; a blank one keeps the stored value. One existence check: a
+/// denied/unavailable Keychain is `SetupNeeded` (no retry), a missing item `<field>_missing`.
+/// A blank value is never written.
 fn resolve_secret(
     typed: &Option<Secret>,
     name: &'static str,
@@ -380,7 +410,7 @@ pub async fn list_remotes(creds: &TuyaCreds, hubs: &[String]) -> Result<Vec<Remo
     Ok(out)
 }
 
-/// Payload of `onSetup`: the non-secret config, which secrets are set (booleans), the region
+/// Payload of `onSetup`: the non-secret config, each secret's state (set/unset/unknown), the region
 /// choices, and the problems to show on the setup screen (codes only).
 pub fn view(
     cfg: &Config,

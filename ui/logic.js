@@ -171,12 +171,15 @@
   }
 
   // Returns an error token (same as Rust's `error.detail.<token>`) or null.
-  // ctx.secretsSet: { midea_token, ... } booleans; a blank secret that is set is fine.
+  // ctx.secrets: { midea_token: 'set' | 'unset' | 'unknown', ... }. A blank secret is an
+  // error only when the host read the Keychain and it is really not there ('unset'); for
+  // 'set' or 'unknown' (Keychain denied / not read yet, or no status) blank means "keep what
+  // is stored" and the host decides on Save.
   function validateField(field, raw, ctx) {
     const v = String(raw == null ? '' : raw).trim();
-    const set = (ctx && ctx.secretsSet) || {};
-    const secret = function (setKey, field, check) {
-      if (!v) return set[setKey] ? null : field + '_missing';
+    const states = (ctx && ctx.secrets) || {};
+    const secret = function (key, field, check) {
+      if (!v) return states[key] === 'unset' ? field + '_missing' : null;
       return check();
     };
     if (field === 'midea.name' || field.indexOf('remote:') === 0) {
@@ -216,8 +219,8 @@
   }
 
   // { field: token } for every invalid field. Sections left empty are not validated.
-  function validateForm(form, secretsSet) {
-    const ctx = { secretsSet: secretsSet || {} };
+  function validateForm(form, secretStates) {
+    const ctx = { secrets: secretStates || {} };
     const errs = {};
     const check = function (field, value) {
       const e = validateField(field, value, ctx);

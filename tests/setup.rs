@@ -3,7 +3,7 @@
 use ac_bar::config::{Config, Kind};
 use ac_bar::model::ErrorCode;
 use ac_bar::secrets;
-use ac_bar::setup::{self, SaveRequest};
+use ac_bar::setup::{self, SaveRequest, SecretState, SecretStatus};
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
 
@@ -243,28 +243,135 @@ fn partial_setup_and_stable_ids() {
     assert_eq!(cfg, again);
 }
 
+fn deny(name: &str) {
+    let entry = keyring_core::Entry::new(secrets::SERVICE, name).unwrap();
+    let mock: &keyring_core::mock::Cred = entry.as_any().downcast_ref().unwrap();
+    mock.set_error(keyring_core::Error::NoStorageAccess("denied".into()));
+}
+
 #[test]
-fn secret_status_reports_booleans_only() {
+fn secret_status_reports_states_only() {
     let _k = mock_keychain();
     secrets::set(secrets::MIDEA_KEY, KEY).unwrap();
     let (status, err) = setup::secret_status();
     assert!(err.is_none());
-    assert!(
-        status.midea_key && !status.midea_token && !status.tuya_access_id && !status.tuya_secret
+    assert_eq!(
+        status,
+        SecretStatus {
+            midea_token: SecretState::Unset,
+            midea_key: SecretState::Set,
+            tuya_access_id: SecretState::Unset,
+            tuya_secret: SecretState::Unset,
+        }
     );
-    let json = serde_json::to_string(&status).unwrap();
-    assert!(!json.contains(KEY));
-
-    // A denial stops the pass at the first failure (one prompt at most, no loop).
-    let entry = keyring_core::Entry::new(secrets::SERVICE, secrets::MIDEA_TOKEN).unwrap();
-    let mock: &keyring_core::mock::Cred = entry.as_any().downcast_ref().unwrap();
-    mock.set_error(keyring_core::Error::NoStorageAccess("denied".into()));
-    let (_, err) = setup::secret_status();
-    assert_eq!(err.unwrap().detail.as_deref(), Some("no_storage_access"));
+    let json = serde_json::to_value(status).unwrap();
+    assert_eq!(json["midea_key"], "set");
+    assert_eq!(json["midea_token"], "unset");
+    assert!(!json.to_string().contains(KEY));
 }
 
 #[test]
-fn setup_view_carries_config_and_booleans_only() {
+fn secret_status_is_unknown_after_keychain_denial() {
+    let _k = mock_keychain();
+    // Nothing has been read yet (before the first service build): every item is unknown.
+    let none = SecretStatus::default();
+    assert!([
+        none.midea_token,
+        none.midea_key,
+        none.tuya_access_id,
+        none.tuya_secret
+    ]
+    .iter()
+    .all(|s| *s == SecretState::Unknown));
+
+    // midea_token: really missing; midea_key: denied; the rest are not attempted (one prompt,
+    // no loop), so even a stored tuya_secret is unknown, never "unset".
+    secrets::set(secrets::TUYA_SECRET, ACCESS_SECRET).unwrap();
+    deny(secrets::MIDEA_KEY);
+    let (status, err) = setup::secret_status();
+    assert_eq!(err.unwrap().detail.as_deref(), Some("no_storage_access"));
+    assert_eq!(
+        status,
+        SecretStatus {
+            midea_token: SecretState::Unset,
+            midea_key: SecretState::Unknown,
+            tuya_access_id: SecretState::Unknown,
+            tuya_secret: SecretState::Unknown,
+        }
+    );
+    let v = setup::view(&Config::default(), None, status, None, false);
+    assert_eq!(v["secrets"]["midea_key"], "unknown");
+    assert_eq!(v["secrets"]["midea_token"], "unset");
+}
+
+#[test]
+fn blank_secrets_keep_stored_values_on_save() {
+    let _k = mock_keychain();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    setup::save(&path, request(TOKEN)).unwrap();
+
+    // What the UI sends after a Keychain denial: blank (or absent) secret fields.
+    let mut req = request(TOKEN);
+    req.secrets.midea_token = Some("   ".into());
+    req.secrets.midea_key = Some("".into());
+    req.secrets.tuya_access_id = None;
+    req.secrets.tuya_secret = Some("".into());
+    req.midea.as_mut().unwrap().name = "Lounge".into();
+    let cfg = setup::save(&path, req).unwrap();
+    assert_eq!(cfg.acs[0].name, "Lounge");
+    assert_eq!(secrets::get(secrets::MIDEA_TOKEN).unwrap(), TOKEN);
+    assert_eq!(secrets::get(secrets::MIDEA_KEY).unwrap(), KEY);
+    assert_eq!(secrets::get(secrets::TUYA_ACCESS_ID).unwrap(), ACCESS_ID);
+    assert_eq!(secrets::get(secrets::TUYA_SECRET).unwrap(), ACCESS_SECRET);
+}
+
+#[test]
+fn blank_secret_with_denied_keychain_returns_setup_needed() {
+    let _k = mock_keychain();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    setup::save(&path, request(TOKEN)).unwrap();
+    let before = std::fs::read_to_string(&path).unwrap();
+
+    deny(secrets::MIDEA_TOKEN);
+    let mut req = request(TOKEN);
+    req.secrets = Default::default();
+    req.midea.as_mut().unwrap().name = "Lounge".into();
+    let err = setup::save(&path, req).unwrap_err();
+    assert_eq!(
+        (err.code, err.detail.as_deref()),
+        (ErrorCode::SetupNeeded, Some("no_storage_access"))
+    );
+    // Nothing written: the config is untouched and the stored secret is not overwritten.
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    assert_eq!(secrets::get(secrets::MIDEA_TOKEN).unwrap(), TOKEN);
+}
+
+#[test]
+fn blank_secret_with_nothing_stored_returns_missing_code() {
+    let _k = mock_keychain();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let mut req = request(TOKEN);
+    req.secrets.midea_token = Some("".into());
+    let err = setup::save(&path, req).unwrap_err();
+    assert_eq!(
+        (err.code, err.detail.as_deref()),
+        (ErrorCode::Invalid, Some("token_missing"))
+    );
+    let mut req = request(TOKEN);
+    req.secrets.tuya_access_id = Some("  ".into());
+    let err = setup::save(&path, req).unwrap_err();
+    assert_eq!(
+        (err.code, err.detail.as_deref()),
+        (ErrorCode::Invalid, Some("access_id_missing"))
+    );
+    assert!(!path.exists());
+}
+
+#[test]
+fn setup_view_carries_config_and_states_only() {
     let _k = mock_keychain();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
@@ -274,7 +381,7 @@ fn setup_view_carries_config_and_booleans_only() {
     assert_eq!(v["config"]["tuya_base_url"], "https://openapi.tuyaeu.com");
     assert_eq!(v["config"]["midea"]["device_id"], "151732605164864");
     assert_eq!(v["config"]["tuya"][1]["hub_id"], "hubB");
-    assert_eq!(v["secrets"]["midea_token"], true);
+    assert_eq!(v["secrets"]["midea_token"], "set");
     assert_eq!(
         v["regions"].as_array().unwrap().len(),
         ac_bar::config::TUYA_REGIONS.len()

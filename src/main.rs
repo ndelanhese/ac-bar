@@ -19,7 +19,7 @@
 //! events (message kinds and sizes only, never payloads).
 use ac_bar::config::Config;
 use ac_bar::secrets;
-use ac_bar::setup::{self, SecretStatus};
+use ac_bar::setup::{self, SecretState, SecretStatus};
 use ac_bar::i18n::{self, Locale};
 use ac_bar::ipc::{self, js_call, IpcMsg};
 use ac_bar::model::{Command, ErrorCode, ErrorInfo};
@@ -185,7 +185,10 @@ struct App {
     service_gen: u64,
     build_gen: u64,
     /// From the service build's Keychain pass; the setup screen reuses it (no second prompt).
+    /// All `Unknown` until the first build finishes.
     secret_status: SecretStatus,
+    /// The setup view is showing: re-send `onSetup` when a build finishes.
+    setup_open: bool,
     keychain_error: Option<ErrorInfo>,
     /// Vibrancy failed: the UI must use its solid surface.
     vibrancy_failed: bool,
@@ -251,13 +254,7 @@ impl App {
             let (svc, status, err) = if demo {
                 // Demo: pretend every secret is saved so the setup screen can be exercised
                 // (Load remotes answers with canned remotes; Save answers demo_mode).
-                let all = SecretStatus {
-                    midea_token: true,
-                    midea_key: true,
-                    tuya_access_id: true,
-                    tuya_secret: true,
-                };
-                (ac_bar::demo::service(), all, None)
+                (ac_bar::demo::service(), SecretStatus::all(SecretState::Set), None)
             } else {
                 build_real_service()
             };
@@ -276,6 +273,11 @@ impl App {
         self.service_gen = gen;
         self.secret_status = status;
         self.keychain_error = err;
+        // Setup opened before this build finished (or during a rebuild): refresh its
+        // secret states without the user doing anything.
+        if self.setup_open {
+            self.setup_get();
+        }
         self.request_snapshot();
     }
 
@@ -396,6 +398,7 @@ impl App {
         if self.window.is_visible() {
             self.window.set_visible(false);
             self.hidden_at = Some(Instant::now());
+            self.setup_open = false;
             // Blur-hides start here, so the UI learns about them only through this call
             // (flush the pending temperature, stop timers).
             self.run_js(&js_call("onHide", &[]));
@@ -490,7 +493,7 @@ impl App {
     fn setup_get(&self) {
         let (proxy, demo) = (self.proxy.clone(), self.demo);
         let (status, kerr) = (self.secret_status, self.keychain_error.clone());
-        // File read only (the Keychain booleans come from the last service build).
+        // File read only (the secret states come from the last service build).
         self.rt.spawn_blocking(move || {
             let (cfg, cfg_err) = if demo {
                 (ac_bar::demo::config(), None)
@@ -572,7 +575,11 @@ impl App {
                 self.request_snapshot();
             }
             IpcMsg::Command { ac, cmd } => self.command(ac, cmd),
-            IpcMsg::SetupGet => self.setup_get(),
+            IpcMsg::SetupGet => {
+                self.setup_open = true;
+                self.setup_get();
+            }
+            IpcMsg::SetupClose => self.setup_open = false,
             IpcMsg::SetupLoadRemotes(req) => self.setup_load_remotes(req),
             IpcMsg::SetupSave(req) => self.setup_save(req),
             IpcMsg::Hide => {
@@ -667,6 +674,7 @@ fn main() {
         service_gen: 0,
         build_gen: 0,
         secret_status: SecretStatus::default(),
+        setup_open: false,
         keychain_error: None,
         vibrancy_failed,
         solid_sent: None,

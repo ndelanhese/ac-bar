@@ -19,8 +19,10 @@ pub enum IpcMsg {
     Hide,
     /// Natural content height of the popover, in CSS pixels.
     Resize { height: f64 },
-    /// Setup screen opened: reply `onSetup` (non-secret config + "secret is set" booleans).
+    /// Setup screen opened: reply `onSetup` (non-secret config + per-secret set/unset/unknown).
     SetupGet,
+    /// Setup screen left: stop re-sending `onSetup` after service builds.
+    SetupClose,
     /// Reply `onRemotes`.
     SetupLoadRemotes(RemotesRequest),
     /// Reply `onSetupResult`; on success the service is rebuilt and `onState` follows.
@@ -36,6 +38,7 @@ impl IpcMsg {
             IpcMsg::Hide => "hide",
             IpcMsg::Resize { .. } => "resize",
             IpcMsg::SetupGet => "setup_get",
+            IpcMsg::SetupClose => "setup_close",
             IpcMsg::SetupLoadRemotes(_) => "setup_load_remotes",
             IpcMsg::SetupSave(_) => "setup_save",
         }
