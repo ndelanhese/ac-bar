@@ -1,0 +1,62 @@
+{
+  "msmart_ng": "2026.11.1",
+  "sign": [
+    {
+      "data": "{\"appId\": \"1010\", \"loginAccount\": \"user@example.com\"}",
+      "random": "00112233445566778899aabbccddeeff",
+      "sign": "595544d2fea6a394a3919e6e22afb4e43b86e9c1dd8dadaf6c41bc93f58928a4"
+    },
+    {
+      "data": "{}",
+      "random": "00000000000000000000000000000000",
+      "sign": "eec08af0c6dd504ebd04d472f620a24f5a8cfcf6cbf5862493c4df5fa77255fe"
+    },
+    {
+      "data": "{\"udpid\":\"abc\",\"applianceCodes\":\"123\"}",
+      "random": "fedcba9876543210fedcba9876543210",
+      "sign": "005b2b1a3bc95e695a22785c69a6711c57ab01e7bafbe313ee5117c084fa25df"
+    }
+  ],
+  "password": [
+    {
+      "login_id": "0123456789abcdef0123456789abcdef",
+      "password": "correct horse battery staple",
+      "password_hash": "46c42c44aa8dc179dfbe71d101af5ff50a4a4b0b70693375827038207e688f03",
+      "iampwd": "6c4bc18231e1b0746c84148e75b98ebac1c90b83fd9584cb8dbb41aedb58da6d"
+    },
+    {
+      "login_id": "dummy-login-id",
+      "password": "p@ss:word/123",
+      "password_hash": "4b59fdc4fece30babc567cab3064738f867ebf70e924d761f1ff40444de8b60d",
+      "iampwd": "6c4e36b2ee53f69acdb98f36b5fb727c893bf9d08c0679e3a299ed9958965ad8"
+    },
+    {
+      "login_id": "",
+      "password": "x",
+      "password_hash": "3cf78500b1bc57af40965de2eb924ad7535e24e87a70f80ad00f3abbc9072d0d",
+      "iampwd": "e8aa6562baf6e45e3a627d4496c6468708e1b6ccbae69aa6dcb31e51139abb28"
+    }
+  ],
+  "udpid": [
+    {
+      "device_id": "20015998343868",
+      "little": "d18f803403a91514116be878a0f07220",
+      "big": "960dd20000b6dfeffae233ec68bcc5cc"
+    },
+    {
+      "device_id": "1",
+      "little": "49a3ad37238dd4754c623adcebe2e3f5",
+      "big": "13e129a6fd15446b720b556eb61c0c8b"
+    },
+    {
+      "device_id": "151732605164864",
+      "little": "b20a230bbe2b4bbe1cd2a09a635bfd3d",
+      "big": "53b56843fd330764bc07378462bd7350"
+    },
+    {
+      "device_id": "281474976710655",
+      "little": "51162ae92fe9a326f235c3a5b198e213",
+      "big": "51162ae92fe9a326f235c3a5b198e213"
+    }
+  ]
+}
