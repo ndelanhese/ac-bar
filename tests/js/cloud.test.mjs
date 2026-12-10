@@ -1,4 +1,4 @@
-// "Get token and key" (Midea SmartHome cloud) on the setup screen: pure logic in ui/logic.js.
+// "Get token and key" (Midea cloud) on the setup screen: pure logic in ui/logic.js.
 // Every account, password and id here is synthetic.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -61,22 +61,35 @@ test('cloud: reset (unit changed, saved, setup reopened, manual typed) forgets r
   assert.equal(L.cloudReduce(b, { type: 'result', result: { id: 5, ok: true } }), b);
 });
 
-test('cloud request carries the unit and the account once, trimmed (password untouched)', () => {
-  const msg = L.cloudRequest(form({ host: ' 192.168.1.50 ', device_id: ' 20015998343868 ' }), ' someone@example.com ', ' pw with spaces ', 7);
+test('cloud request: no account by default (unit + region only), own account when typed', () => {
+  const f = form({ host: ' 192.168.1.50 ', device_id: ' 20015998343868 ' });
+  assert.deepEqual(plain(L.cloudRequest(f, {}, 6)), {
+    type: 'midea_cloud_fetch', id: 6, host: '192.168.1.50', device_id: '20015998343868', region: 'US',
+  });
+  assert.deepEqual(plain(L.cloudRequest(f, { region: 'DE', account: ' ', password: '' }, 8)), {
+    type: 'midea_cloud_fetch', id: 8, host: '192.168.1.50', device_id: '20015998343868', region: 'DE',
+  });
+  const msg = L.cloudRequest(f, { region: 'US', account: ' someone@example.com ', password: ' pw with spaces ' }, 7);
   assert.deepEqual(plain(msg), {
-    type: 'midea_cloud_fetch', id: 7, host: '192.168.1.50', device_id: '20015998343868',
+    type: 'midea_cloud_fetch', id: 7, host: '192.168.1.50', device_id: '20015998343868', region: 'US',
     account: 'someone@example.com', password: ' pw with spaces ',
   });
 });
 
-test('cloud check: unit first, then account, then password', () => {
-  assert.deepEqual(plain(L.cloudCheck(form({ host: '' }), 'a@example.com', 'pw')), { unit: 'need_unit' });
+test('cloud check: unit first; own-account fields both blank or both filled', () => {
+  assert.deepEqual(plain(L.cloudCheck(form({ host: '' }), '', '')), { unit: 'need_unit' });
   assert.deepEqual(plain(L.cloudCheck(form({ device_id: 'x' }), 'a@example.com', 'pw')), { unit: 'need_unit' });
-  assert.deepEqual(plain(L.cloudCheck(form({}), '  ', '')), {
-    'midea.cloud_account': 'midea_cloud_account_missing',
-    'midea.cloud_password': 'midea_cloud_password_missing',
-  });
+  assert.deepEqual(plain(L.cloudCheck(form({}), '  ', '')), {}, 'no account needed');
+  assert.deepEqual(plain(L.cloudCheck(form({}), 'a@example.com', '')), { 'midea.cloud_password': 'midea_cloud_password_missing' });
+  assert.deepEqual(plain(L.cloudCheck(form({}), '', 'pw')), { 'midea.cloud_account': 'midea_cloud_account_missing' });
   assert.deepEqual(plain(L.cloudCheck(form({}), 'a@example.com', 'pw')), {});
+});
+
+test('cloud state remembers whether the own account was used', () => {
+  const s = L.cloudReduce(L.cloudInit(), { type: 'start', id: 1, own: true });
+  assert.equal(s.own, true);
+  assert.equal(L.cloudReduce(s, { type: 'result', result: { id: 1, err: { code: 'auth' } } }).own, true);
+  assert.equal(L.cloudReduce(L.cloudInit(), { type: 'start', id: 2 }).own, false);
 });
 
 test('three-state secrets: ready cloud keys satisfy blank token/key, Save asks the host for them', () => {
@@ -97,19 +110,29 @@ test('three-state secrets: ready cloud keys satisfy blank token/key, Save asks t
   assert.equal(L.buildSaveRequest(form({})).midea_cloud_keys, undefined);
   // A typed value is still validated when cloud keys are ready.
   assert.equal(L.validateForm(form({ cloud: true, token: 'zz' }), UNSET)['midea.token'], 'token_not_hex');
+  // Ready cloud keys excuse only the Midea token/key: other blank required fields still fail.
+  const tuya = form({ cloud: true });
+  tuya.remotes = [{ id: 'remote1', name: 'Bedroom', selected: true }];
+  const te = L.validateForm(tuya, UNSET);
+  assert.equal(te['tuya.access_id'], 'access_id_missing');
+  assert.equal(te['tuya.access_secret'], 'access_secret_missing');
 });
 
 test('cloud message keys: detail first, LAN copy and LAN hints for the unit check, cloud hints otherwise', () => {
-  const wrong = L.cloudMessage({ code: 'auth', detail: 'midea_cloud_wrong_password' }, false);
+  const nf = L.cloudMessage({ code: 'remote', detail: 'midea_cloud_device_not_found' }, false, false);
+  assert.equal(nf.keys[0], 'setup.cloud.default.midea_cloud_device_not_found', 'no-account copy first');
+  const nfOwn = L.cloudMessage({ code: 'remote', detail: 'midea_cloud_device_not_found' }, false, true);
+  assert.equal(nfOwn.keys[0], 'error.detail.midea_cloud_device_not_found');
+  const wrong = L.cloudMessage({ code: 'auth', detail: 'midea_cloud_wrong_password' }, false, true);
   assert.deepEqual(plain(wrong.keys), ['error.detail.midea_cloud_wrong_password', 'setup.cloud.error.auth', 'setup.cloud.error.generic']);
   assert.equal(wrong.hint, null);
   const lan = L.cloudMessage({ code: 'unreachable', detail: 'connect_timeout' }, true);
   assert.deepEqual(plain(lan.keys), ['error.detail.connect_timeout', 'setup.cloud.error.lan']);
   assert.equal(lan.hint, 'error.hint.lan.connect_timeout');
-  const net = L.cloudMessage({ code: 'unreachable', detail: 'dns_failed' }, false);
+  const net = L.cloudMessage({ code: 'unreachable', detail: 'dns_failed' }, false, true);
   assert.equal(net.keys[1], 'setup.cloud.error.unreachable');
   assert.equal(net.hint, 'error.hint.dns_failed');
-  const vpn = L.cloudMessage({ code: 'unreachable', detail: 'no_route' }, false);
+  const vpn = L.cloudMessage({ code: 'unreachable', detail: 'no_route' }, false, true);
   assert.equal(vpn.hint, 'error.hint.cloud.no_route');
 });
 

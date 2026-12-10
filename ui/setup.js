@@ -37,6 +37,8 @@
       cloudGet: $('cloud-get'),
       cloudGetLabel: $('cloud-get-label'),
       cloudStatus: $('cloud-status'),
+      cloudMore: $('cloud-more'),
+      cloudRegion: $('f-cloud-region'),
       keys: $('midea-keys'),
       keysBtn: $('cloud-manual-btn'),
     };
@@ -515,7 +517,7 @@
       opts.measure();
     }
 
-    // ---------- Get token and key (Midea SmartHome cloud) ----------
+    // ---------- Get token and key (Midea cloud) ----------
 
     function renderKeys() {
       els.keys.hidden = !keysOpen;
@@ -532,7 +534,7 @@
       if (cloud.phase === 'busy') return [t('setup.cloud.loading'), null];
       if (cloud.phase === 'ready') return [t('setup.cloud.ready'), 'ok'];
       if (cloud.phase === 'failed') {
-        const m = L.cloudMessage(cloud.err, cloud.lan);
+        const m = L.cloudMessage(cloud.err, cloud.lan, cloud.own);
         // Field problems are shown under the field itself.
         if (L.fieldForDetail(cloud.err && cloud.err.detail)) return ['', null];
         const msg = tx(m.keys);
@@ -580,17 +582,19 @@
       const first = ['midea.cloud_account', 'midea.cloud_password'].find(function (k) { return errs[k]; });
       if (first) {
         setStatus(els.cloudStatus, '');
+        els.cloudMore.open = true;
         inputs[first].focus();
         return;
       }
       const id = ++scanSeq;
-      const next = L.cloudReduce(cloud, { type: 'start', id: id });
+      const own = L.cloudOwn(account, password);
+      const next = L.cloudReduce(cloud, { type: 'start', id: id, own: own });
       if (next === cloud) return; // one at a time
       cloud = next;
       setBusy('cloudGet', true);
       clearTimeout(scanTimers.cloudGet);
       scanTimers.cloudGet = setTimeout(function () { onMideaCloud(null, true); }, SCAN_TIMEOUT_MS);
-      post(L.cloudRequest(f, account, password, id));
+      post(L.cloudRequest(f, { region: els.cloudRegion.value, account: account, password: password }, id));
       // Sent once: the password is not kept here either.
       inputs['midea.cloud_password'].value = '';
       renderCloud();
@@ -611,6 +615,7 @@
       const field = cloud.phase === 'failed' ? L.fieldForDetail(cloud.err && cloud.err.detail) : null;
       if (field === 'midea.cloud_account' || field === 'midea.cloud_password') {
         setFieldError(field, cloud.err.detail);
+        els.cloudMore.open = true;
         inputs[field].focus();
       }
       if (field === 'midea.host' || field === 'midea.device_id') {
@@ -901,6 +906,10 @@
       b.addEventListener('mousedown', function (e) { e.preventDefault(); });
     });
     els.form.querySelectorAll('.reveal').forEach(wireReveal);
+    // Disclosures change the popover's height.
+    els.form.querySelectorAll('details').forEach(function (d) {
+      d.addEventListener('toggle', function () { opts.measure(); });
+    });
 
     return {
       open: function () {

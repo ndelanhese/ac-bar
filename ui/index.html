@@ -229,22 +229,6 @@
               </ol>
             </details>
           </div>
-          <div class="manual" id="midea-cloud">
-          <div class="frow" data-field="midea.cloud_account">
-            <label class="f-label" for="f-cloud-account" data-i18n="setup.field.cloud_account"></label>
-            <input class="f-input" id="f-cloud-account" type="email" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="254" aria-describedby="f-cloud-account-hint f-cloud-account-err cloud-intro">
-            <p class="f-hint" id="f-cloud-account-hint" data-i18n="setup.hint.cloud_account"></p>
-            <p class="f-error" id="f-cloud-account-err" hidden></p>
-          </div>
-          <div class="frow" data-field="midea.cloud_password">
-            <label class="f-label" for="f-cloud-password" data-i18n="setup.field.cloud_password"></label>
-            <div class="f-wrap">
-              <input class="f-input" id="f-cloud-password" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="256" aria-describedby="f-cloud-password-err cloud-intro">
-              <button class="reveal" type="button" aria-controls="f-cloud-password" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-eye"/></svg></button>
-            </div>
-            <p class="f-error" id="f-cloud-password-err" hidden></p>
-          </div>
-          </div>
           <div class="frow find-row cloud-row">
             <button class="primary-btn find-btn" id="cloud-get" type="button" aria-describedby="cloud-status">
               <span class="spinner" aria-hidden="true"></span>
@@ -254,6 +238,38 @@
             <p class="remotes-status cloud-status" id="cloud-status" role="status" aria-live="polite"></p>
             <button class="text-btn manual-btn wrap-btn" id="cloud-manual-btn" type="button" aria-expanded="false" aria-controls="midea-keys"><span id="cloud-manual-label" data-i18n="setup.cloud.manual"></span></button>
           </div>
+          <details class="howto cloud-more" id="cloud-more">
+            <summary class="howto-summary">
+              <svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>
+              <span data-i18n="setup.cloud.more"></span>
+            </summary>
+            <div class="frow" data-field="midea.cloud_region">
+              <label class="f-label" for="f-cloud-region" data-i18n="setup.field.cloud_region"></label>
+              <select class="f-input f-select" id="f-cloud-region" aria-describedby="f-cloud-region-hint">
+                <option value="US" data-i18n="setup.cloud.region.US"></option>
+                <option value="DE" data-i18n="setup.cloud.region.DE"></option>
+                <option value="KR" data-i18n="setup.cloud.region.KR"></option>
+              </select>
+              <p class="f-hint" id="f-cloud-region-hint" data-i18n="setup.hint.cloud_region"></p>
+            </div>
+            <div class="frow cloud-own-head">
+              <h3 class="cloud-subtitle" id="cloud-own-title" data-i18n="setup.cloud.use_account"></h3>
+              <p class="f-hint" id="f-cloud-account-hint" data-i18n="setup.hint.cloud_account"></p>
+            </div>
+            <div class="frow" data-field="midea.cloud_account">
+              <label class="f-label" for="f-cloud-account" data-i18n="setup.field.cloud_account"></label>
+              <input class="f-input" id="f-cloud-account" type="email" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="254" aria-describedby="f-cloud-account-hint f-cloud-account-err">
+              <p class="f-error" id="f-cloud-account-err" hidden></p>
+            </div>
+            <div class="frow" data-field="midea.cloud_password">
+              <label class="f-label" for="f-cloud-password" data-i18n="setup.field.cloud_password"></label>
+              <div class="f-wrap">
+                <input class="f-input" id="f-cloud-password" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="256" aria-describedby="f-cloud-account-hint f-cloud-password-err">
+                <button class="reveal" type="button" aria-controls="f-cloud-password" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-eye"/></svg></button>
+              </div>
+              <p class="f-error" id="f-cloud-password-err" hidden></p>
+            </div>
+          </details>
           <div class="manual" id="midea-keys" hidden>
             <div class="frow" data-field="midea.token" data-secret="midea_token">
               <label class="f-label" for="f-token" data-i18n="setup.field.token"></label>

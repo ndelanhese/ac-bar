@@ -18,11 +18,12 @@
 //                   nolan | slow | lost (never answers: the UI's own timeout)
 //   hubs=           one (default: two, one offline) | none | denied (tuya_service_not_subscribed) |
 //                   auth | slow
-//   cloud=          Get token and key reply. Default: ok. wrong_password | unknown_account |
-//                   device_not_found | rate_limited | unavailable | rejected (keys_rejected) |
+//   cloud=          Get token and key reply. Default: ok. default_refused | region_other
+//                   (device_not_found) | wrong_password | unknown_account | device_not_found |
+//                   rate_limited | unavailable | rejected (keys_rejected) |
 //                   lan (unit check: connect_timeout) | offline (dns_failed) | busy (scan_busy) |
 //                   expired (ok, but Save answers midea_cloud_expired) | slow | lost
-//   fill=1          setup: account filled in (made-up address) so the cloud step can be shot filled
+//   fill=1          setup: "More options" open with a made-up own account, for screenshots
 // window.__mock.sent holds every message the UI posted (for counting debounced commands).
 (function () {
   if (window.ipc) return;
@@ -216,6 +217,8 @@
       if (cloudMode === 'lost') return;
       reply(function () {
         const r = {
+          default_refused: { err: { code: 'remote', detail: 'midea_cloud_default_refused' } },
+          region_other: { err: { code: 'remote', detail: 'midea_cloud_device_not_found' } },
           wrong_password: { err: { code: 'auth', detail: 'midea_cloud_wrong_password' } },
           unknown_account: { err: { code: 'auth', detail: 'midea_cloud_unknown_account' } },
           device_not_found: { err: { code: 'remote', detail: 'midea_cloud_device_not_found' } },
@@ -251,7 +254,10 @@
     window.addEventListener('load', function () {
       setTimeout(function () {
         document.getElementById('settings').click();
-        if (params.get('fill') === '1') document.getElementById('f-cloud-account').value = 'someone@example.com';
+        if (params.get('fill') === '1') {
+          document.getElementById('cloud-more').open = true;
+          document.getElementById('f-cloud-account').value = 'someone@example.com';
+        }
       }, 700);
     });
   }

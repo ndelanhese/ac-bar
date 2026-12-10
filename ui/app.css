@@ -609,6 +609,11 @@ p, h1 { margin: 0; }
   background: oklch(62% 0.15 150) center / 10px no-repeat
     url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5'/%3E%3C/svg%3E");
 }
+.cloud-more { padding: 4px var(--s3) 6px; border-top: 1px solid var(--hairline); min-width: 0; }
+.cloud-more > .frow { padding-left: 0; padding-right: 0; }
+.cloud-more > .howto-summary + .frow { border-top: 0; padding-top: 6px; }
+.cloud-own-head { gap: 2px; }
+.cloud-subtitle { margin: 0; font-size: var(--fs-small); font-weight: 600; letter-spacing: 0.005em; overflow-wrap: anywhere; }
 .find-row .wrap-btn { max-width: 100%; text-align: start; }
 .find-row .wrap-btn span { white-space: normal; overflow: visible; }
 .frow.is-ready .f-input::placeholder { color: oklch(52% 0.13 150); }

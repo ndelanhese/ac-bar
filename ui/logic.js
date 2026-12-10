@@ -394,27 +394,28 @@
     return msg;
   }
 
-  // ---------- Get token and key (Midea SmartHome cloud) ----------
+  // ---------- Get token and key (Midea cloud) ----------
 
   // idle -> busy -> ready | failed. The keys never reach the UI: `ready` only means the host
   // holds them for Save. Same request-id discipline as the scans; `reset` forgets them (unit
   // changed, saved, setup reopened, token typed by hand) and drops a reply still on its way.
+  // `own`: the request used the user's own account (else msmart-ng's public default one).
   function cloudInit() {
-    return { phase: 'idle', req: null, err: null, lan: false };
+    return { phase: 'idle', req: null, err: null, lan: false, own: false };
   }
 
   function cloudReduce(s, ev) {
     switch (ev.type) {
       case 'start':
-        return s.phase === 'busy' ? s : { phase: 'busy', req: ev.id, err: null, lan: false };
+        return s.phase === 'busy' ? s : { phase: 'busy', req: ev.id, err: null, lan: false, own: ev.own === true };
       case 'result': {
         const r = ev.result || {};
         if (s.phase !== 'busy' || r.id !== s.req) return s;
-        if (r.ok === true) return { phase: 'ready', req: null, err: null, lan: false };
-        return { phase: 'failed', req: null, err: r.err || {}, lan: r.lan === true };
+        if (r.ok === true) return { phase: 'ready', req: null, err: null, lan: false, own: s.own };
+        return { phase: 'failed', req: null, err: r.err || {}, lan: r.lan === true, own: s.own };
       }
       case 'timeout':
-        return s.phase === 'busy' ? { phase: 'failed', req: null, err: { code: 'unreachable' }, lan: false } : s;
+        return s.phase === 'busy' ? { phase: 'failed', req: null, err: { code: 'unreachable' }, lan: false, own: s.own } : s;
       case 'reset':
         return s.phase === 'idle' ? s : cloudInit();
       default:
@@ -426,21 +427,36 @@
     return s.phase === 'ready';
   }
 
-  function cloudRequest(form, account, password, id) {
-    return {
+  // Whether the optional own-account fields are in use (either one typed).
+  function cloudOwn(account, password) {
+    return !!(String(account || '').trim() || String(password || ''));
+  }
+
+  // The `midea_cloud_fetch` message. No account: just the unit and the region of msmart-ng's
+  // public default account. Own account: email (trimmed) and password (as typed), once.
+  function cloudRequest(form, opts, id) {
+    const o = opts || {};
+    const msg = {
       type: 'midea_cloud_fetch', id: id,
       host: String(form.midea.host || '').trim(), device_id: String(form.midea.device_id || '').trim(),
-      account: String(account || '').trim(), password: String(password || ''),
+      region: String(o.region || 'US'),
     };
+    if (cloudOwn(o.account, o.password)) {
+      msg.account = String(o.account || '').trim();
+      msg.password = String(o.password || '');
+    }
+    return msg;
   }
 
   // { unit: 'need_unit' } when the AC is not known yet, else { field: token } per missing input.
+  // Both own-account fields blank is fine (no account needed); one alone is not.
   function cloudCheck(form, account, password) {
     const ctx = { secrets: {} };
     if (validateField('midea.host', form.midea.host, ctx) || validateField('midea.device_id', form.midea.device_id, ctx)) {
       return { unit: 'need_unit' };
     }
     const errs = {};
+    if (!cloudOwn(account, password)) return errs;
     if (!String(account || '').trim()) errs['midea.cloud_account'] = 'midea_cloud_account_missing';
     if (!String(password || '')) errs['midea.cloud_password'] = 'midea_cloud_password_missing';
     return errs;
@@ -448,11 +464,14 @@
 
   // Locale keys to try in order (first one the dictionary has wins) and the hint, if any.
   // `lan`: it failed while checking the keys with the AC, so LAN copy and LAN hints apply.
-  function cloudMessage(err, lan) {
+  // `own`: the user's account was used; else no-account copy comes first where it differs.
+  function cloudMessage(err, lan, own) {
     const e = err || {};
     const detail = 'error.detail.' + e.detail;
     if (lan) return { keys: [detail, 'setup.cloud.error.lan'], hint: hintKey(e, 'midea') };
-    return { keys: [detail, 'setup.cloud.error.' + e.code, 'setup.cloud.error.generic'], hint: hintKey(e, 'tuya_ir') };
+    const keys = [detail, 'setup.cloud.error.' + e.code, 'setup.cloud.error.generic'];
+    if (!own) keys.unshift('setup.cloud.default.' + e.detail);
+    return { keys: keys, hint: hintKey(e, 'tuya_ir') };
   }
 
   // ---------- Onboarding (welcome -> start at login -> local network -> setup hand-off) ----------
@@ -547,6 +566,7 @@
     cloudReduce: cloudReduce,
     cloudReady: cloudReady,
     cloudRequest: cloudRequest,
+    cloudOwn: cloudOwn,
     cloudCheck: cloudCheck,
     cloudMessage: cloudMessage,
     onboardingInit: onboardingInit,
