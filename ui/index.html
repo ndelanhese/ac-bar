@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>ac-bar</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <!-- One icon set: 24 px grid, 1.75 px stroke, round caps/joins (Lucide style). -->
+  <svg class="sprite" aria-hidden="true" focusable="false">
+    <symbol id="i-cool" viewBox="0 0 24 24">
+      <g id="i-cool-arm"><path d="M12 2.5v19M9 4.5l3 2.5 3-2.5M9 19.5l3-2.5 3 2.5"/></g>
+      <use href="#i-cool-arm" transform="rotate(60 12 12)"/>
+      <use href="#i-cool-arm" transform="rotate(120 12 12)"/>
+    </symbol>
+    <symbol id="i-heat" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="4"/>
+      <path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.28 5.28l1.42 1.42M17.3 17.3l1.42 1.42M5.28 18.72l1.42-1.42M17.3 6.7l1.42-1.42"/>
+    </symbol>
+    <symbol id="i-dry" viewBox="0 0 24 24">
+      <path d="M12 3c-3.6 4.3-6 7.7-6 10.6a6 6 0 0 0 12 0C18 10.7 15.6 7.3 12 3z"/>
+      <path d="M9.2 14.2a2.9 2.9 0 0 0 2.4 2.6"/>
+    </symbol>
+    <symbol id="i-fan" viewBox="0 0 24 24">
+      <g id="i-fan-blade"><path d="M12 10c-.6-3.6.6-6.5 3.2-6.9 2-.3 3.4 1 3.4 2.6 0 2.6-2.9 4-6.6 4.3z"/></g>
+      <use href="#i-fan-blade" transform="rotate(120 12 12)"/>
+      <use href="#i-fan-blade" transform="rotate(240 12 12)"/>
+      <circle cx="12" cy="12" r="1.6"/>
+    </symbol>
+    <symbol id="i-auto" viewBox="0 0 24 24">
+      <path d="M20 11.5a8 8 0 0 0-14.3-4.6L4 9M4 12.5a8 8 0 0 0 14.3 4.6L20 15"/>
+      <path d="M4 4.5V9h4.5M20 19.5V15h-4.5"/>
+    </symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24">
+      <path d="M20 7h-9M14 17H4"/>
+      <circle cx="7" cy="7" r="3"/>
+      <circle cx="17" cy="17" r="3"/>
+    </symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-retry" viewBox="0 0 24 24">
+      <path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1L3.5 8.5"/>
+      <path d="M3.5 3.5v5h5"/>
+    </symbol>
+    <symbol id="i-offline" viewBox="0 0 24 24">
+      <path d="M2.5 2.5l19 19M8.5 16.4a5 5 0 0 1 7 0M5 12.9a10 10 0 0 1 5-2.7M19 12.9a10 10 0 0 0-2.2-1.5M2 8.8a15 15 0 0 1 4.2-2.7M22 8.8a15 15 0 0 0-10.8-3.8M12 20h.01"/>
+    </symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24">
+      <path d="M10.3 4L2.2 18a2 2 0 0 0 1.7 3h16.2a2 2 0 0 0 1.7-3L13.7 4a2 2 0 0 0-3.4 0z"/>
+      <path d="M12 9.5v4M12 17h.01"/>
+    </symbol>
+    <symbol id="i-info" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="9"/>
+      <path d="M12 16v-4.5M12 8h.01"/>
+    </symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  </svg>
+
+  <main class="popover" id="popover">
+    <header class="head">
+      <div class="head-text">
+        <h1 class="head-title" data-i18n="app.title"></h1>
+        <p class="head-summary" id="summary"></p>
+      </div>
+      <button class="icon-btn" id="settings" type="button" data-i18n-aria-label="app.settings" data-i18n-title="app.settings">
+        <svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>
+      </button>
+    </header>
+
+    <section class="list" id="list" aria-busy="true">
+      <div class="skeleton" id="skeleton" aria-hidden="true">
+        <div class="sk-row"><span class="sk-tile"></span><span class="sk-lines"><span class="sk-line"></span><span class="sk-line short"></span></span><span class="sk-pill"></span></div>
+        <div class="sk-row"><span class="sk-tile"></span><span class="sk-lines"><span class="sk-line"></span><span class="sk-line short"></span></span><span class="sk-pill"></span></div>
+        <div class="sk-row"><span class="sk-tile"></span><span class="sk-lines"><span class="sk-line"></span><span class="sk-line short"></span></span><span class="sk-pill"></span></div>
+      </div>
+      <p class="sr-only" id="loading" data-i18n="status.loading"></p>
+    </section>
+
+    <div class="sr-only" id="live" aria-live="polite"></div>
+  </main>
+
+  <template id="card-tpl">
+    <article class="card">
+      <div class="row">
+        <button class="row-main" type="button" aria-expanded="false">
+          <span class="tile"><svg class="icon" aria-hidden="true"><use class="mode-icon" href="#i-cool"/></svg></span>
+          <span class="row-text">
+            <span class="row-name"></span>
+            <span class="row-sub"></span>
+          </span>
+          <span class="row-temp"></span>
+          <svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg>
+        </button>
+        <button class="switch" type="button" role="switch" aria-checked="false" data-i18n-aria-label="ac.power.label">
+          <span class="switch-thumb"></span>
+        </button>
+      </div>
+
+      <div class="notice" hidden>
+        <svg class="icon notice-icon" aria-hidden="true"><use href="#i-alert"/></svg>
+        <p class="notice-text"></p>
+        <button class="pill-btn notice-action" type="button">
+          <svg class="icon" aria-hidden="true"><use class="notice-action-icon" href="#i-retry"/></svg>
+          <span class="notice-action-label"></span>
+        </button>
+      </div>
+
+      <div class="panel" inert>
+        <div class="panel-inner">
+          <div class="stepper">
+            <button class="step-btn" type="button" data-step="-1" data-i18n-aria-label="ac.temperature.decrease" data-i18n-title="ac.temperature.decrease">
+              <svg class="icon" aria-hidden="true"><use href="#i-minus"/></svg>
+            </button>
+            <div class="temp" role="spinbutton" tabindex="0" aria-valuemin="16" aria-valuemax="30" data-i18n-aria-label="ac.temperature.label">
+              <span class="temp-value"></span>
+            </div>
+            <button class="step-btn" type="button" data-step="1" data-i18n-aria-label="ac.temperature.increase" data-i18n-title="ac.temperature.increase">
+              <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>
+            </button>
+          </div>
+
+          <div class="field">
+            <span class="field-label" data-i18n="ac.mode.label"></span>
+            <div class="modes" role="radiogroup" data-i18n-aria-label="ac.mode.label">
+              <button class="mode" type="button" role="radio" data-mode="cool" data-i18n-title="ac.mode.cool"><svg class="icon" aria-hidden="true"><use href="#i-cool"/></svg><span class="mode-label" data-i18n="ac.mode.cool"></span></button>
+              <button class="mode" type="button" role="radio" data-mode="heat" data-i18n-title="ac.mode.heat"><svg class="icon" aria-hidden="true"><use href="#i-heat"/></svg><span class="mode-label" data-i18n="ac.mode.heat"></span></button>
+              <button class="mode" type="button" role="radio" data-mode="dry" data-i18n-title="ac.mode.dry"><svg class="icon" aria-hidden="true"><use href="#i-dry"/></svg><span class="mode-label" data-i18n="ac.mode.dry"></span></button>
+              <button class="mode" type="button" role="radio" data-mode="fan" data-i18n-title="ac.mode.fan"><svg class="icon" aria-hidden="true"><use href="#i-fan"/></svg><span class="mode-label" data-i18n="ac.mode.fan"></span></button>
+              <button class="mode" type="button" role="radio" data-mode="auto" data-i18n-title="ac.mode.auto"><svg class="icon" aria-hidden="true"><use href="#i-auto"/></svg><span class="mode-label" data-i18n="ac.mode.auto"></span></button>
+            </div>
+          </div>
+
+          <div class="field">
+            <span class="field-label" data-i18n="ac.fan.label"></span>
+            <div class="segmented" role="radiogroup" data-i18n-aria-label="ac.fan.label">
+              <span class="seg-thumb" aria-hidden="true"></span>
+              <button class="seg" type="button" role="radio" data-fan="auto" data-i18n-title="ac.fan.auto"><span class="seg-label" data-i18n="ac.fan.auto"></span></button>
+              <button class="seg" type="button" role="radio" data-fan="low" data-i18n-title="ac.fan.low"><span class="seg-label" data-i18n="ac.fan.low"></span></button>
+              <button class="seg" type="button" role="radio" data-fan="mid" data-i18n-title="ac.fan.mid"><span class="seg-label" data-i18n="ac.fan.mid"></span></button>
+              <button class="seg" type="button" role="radio" data-fan="high" data-i18n-title="ac.fan.high"><span class="seg-label" data-i18n="ac.fan.high"></span></button>
+            </div>
+          </div>
+
+          <div class="ir-note" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#i-info"/></svg>
+            <div>
+              <p class="ir-sent"></p>
+              <p class="ir-explain" data-i18n="status.last_command_sent"></p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </article>
+  </template>
+
+  <script src="i18n.js"></script>
+  <script src="logic.js"></script>
+  <script src="mock.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
