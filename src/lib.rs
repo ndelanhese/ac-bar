@@ -4,6 +4,7 @@ pub mod diagnose;
 pub mod drivers;
 pub mod i18n;
 pub mod ipc;
+pub mod login_item;
 pub mod model;
 pub mod net;
 pub mod popover;

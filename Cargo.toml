@@ -44,6 +44,9 @@ wiremock = "0.6"
 apple-native-keyring-store = { version = "1", features = ["keychain"] }
 # Already in the tree via tao/wry; used only to read the "Reduce transparency" setting.
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAccessibility", "NSWorkspace"] }
+# SMAppService.mainApp (launch at login, macOS 13+). Same objc2 0.6 family as tao/wry.
+objc2-service-management = { version = "0.3", default-features = false, features = ["std", "objc2", "objc2-foundation", "SMAppService", "SMErrors"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSString"] }
 png = "0.18"
 tao = "0.38"
 tray-icon = "0.28"
