@@ -8,13 +8,21 @@
 //! clicks anywhere else. An `NSPanel` would avoid activating the app, but tao cannot create
 //! one without swizzling its window class, and blur-to-hide is what the popover needs.
 //!
-//! Flags: `--demo` (fake in-memory ACs). Env: `AC_BAR_EXIT_AFTER_MS=<n>` exits after n ms,
+//! Service lifecycle: the `Service` (which reads the Keychain and may block on an access
+//! prompt) is always built on a blocking tokio thread and handed to the loop as
+//! `UserEvent::ServiceReady`, at startup and after the setup screen saves. The swap is a plain
+//! `Arc` replacement: work already running on the old service finishes on it, and snapshots
+//! taken from an older service are dropped (generation check).
+//!
+//! Flags: `--demo` (fake in-memory ACs; never touches the Keychain or config.toml). Env: `AC_BAR_EXIT_AFTER_MS=<n>` exits after n ms,
 //! `AC_BAR_SHOW_ON_START=1` opens the popover at launch, `AC_BAR_DEBUG=1` logs IPC/focus
 //! events (message kinds and sizes only, never payloads).
 use ac_bar::config::Config;
+use ac_bar::secrets;
+use ac_bar::setup::{self, SecretStatus};
 use ac_bar::i18n::{self, Locale};
 use ac_bar::ipc::{self, js_call, IpcMsg};
-use ac_bar::model::{Command, ErrorInfo};
+use ac_bar::model::{Command, ErrorCode, ErrorInfo};
 use ac_bar::popover::{self, Rect, Size, WIDTH};
 use ac_bar::service::{AcView, Service};
 use serde_json::{json, Value};
@@ -27,7 +35,7 @@ use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget};
 use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS, EventLoopWindowTargetExtMacOS};
 use tao::window::{Window, WindowBuilder};
-use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem};
+use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use window_vibrancy::{apply_vibrancy, NSVisualEffectMaterial, NSVisualEffectState};
 use wry::http::{header, Response, StatusCode};
@@ -78,9 +86,16 @@ enum UserEvent {
     Tray(TrayIconEvent),
     Menu(MenuEvent),
     Ipc(String),
-    Snapshot(Vec<AcView>),
+    /// Snapshot taken from the service of that generation.
+    Snapshot(u64, Vec<AcView>),
     CommandFailed(String, ErrorInfo),
     CommandOk,
+    /// A service built off the main thread (generation, service, Keychain pass result).
+    ServiceReady(u64, Arc<Service>, SecretStatus, Option<ErrorInfo>),
+    /// Setup saved: rebuild the service.
+    Rebuild,
+    /// `window.acbar.<func>(args)` computed off the main thread.
+    Call(&'static str, Vec<Value>),
     DebugShow,
     Exit,
 }
@@ -96,22 +111,57 @@ fn log(line: &str) {
 }
 
 fn empty_service() -> Service {
-    Service::with_backends(Config { acs: vec![] }, HashMap::new())
+    Service::with_backends(Config::default(), HashMap::new())
 }
 
-/// Normal mode. A missing or invalid config yields an empty list for now (guided setup is
-/// a later task); the problem is logged as a code, never with file contents or secrets.
-fn real_service() -> Service {
-    match Config::load(&Config::default_path()) {
-        Ok(cfg) => Service::from_config(&cfg).unwrap_or_else(|e| {
-            log(&format!("service_error code={e}"));
-            empty_service()
-        }),
+fn err_info(code: ErrorCode, detail: &str) -> ErrorInfo {
+    ErrorInfo {
+        code,
+        detail: Some(detail.into()),
+    }
+}
+
+/// `{ "ok": v }` / `{ "err": ErrorInfo }`, the shape every async setup reply uses.
+fn result_json<T: serde::Serialize>(r: Result<T, ErrorInfo>) -> Value {
+    match r {
+        Ok(v) => json!({ "ok": v }),
+        Err(e) => json!({ "err": e }),
+    }
+}
+
+/// Config file for setup: missing = empty (first run); unreadable/invalid = empty plus the
+/// error code so the setup screen can say saving will replace it (RF 4: never a panic).
+fn load_config_for_setup() -> (Config, Option<String>) {
+    match Config::default_path().and_then(|p| Config::load(&p)) {
+        Ok(cfg) => (cfg, None),
+        Err(e) if e.is_not_found() => (Config::default(), None),
+        Err(e) => (Config::default(), Some(e.to_string())),
+    }
+}
+
+/// Normal mode, blocking (Keychain). A missing or invalid config yields an empty service
+/// (the UI shows its empty state with a way into setup); problems are logged as codes only.
+fn build_real_service() -> (Service, SecretStatus, Option<ErrorInfo>) {
+    let cfg = match Config::default_path().and_then(|p| Config::load(&p)) {
+        Ok(cfg) => cfg,
         Err(e) => {
             log(&format!("config_error code={e}"));
-            empty_service()
+            Config::default()
         }
-    }
+    };
+    // One Keychain pass (stops at the first denial) shared by the drivers and the setup screen.
+    let keys = secrets::Snapshot::read();
+    let status = setup::status_of(&keys);
+    let svc = Service::from_config_with(&cfg, &keys).unwrap_or_else(|e| {
+        log(&format!("service_error code={e}"));
+        empty_service()
+    });
+    (svc, status, keys.error())
+}
+
+/// macOS "Reduce transparency" (WKWebView may not expose `prefers-reduced-transparency`).
+fn reduce_transparency() -> bool {
+    objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceTransparency()
 }
 
 fn decode_icon(bytes: &[u8], scale: f64) -> Option<Icon> {
@@ -127,7 +177,19 @@ fn decode_icon(bytes: &[u8], scale: f64) -> Option<Icon> {
 
 struct App {
     locale: Locale,
-    service: Arc<Service>,
+    demo: bool,
+    /// None until the first `ServiceReady`; `get_state` waits for it.
+    service: Option<Arc<Service>>,
+    /// Generation of `service`, and of the latest build requested.
+    service_gen: u64,
+    build_gen: u64,
+    /// From the service build's Keychain pass; the setup screen reuses it (no second prompt).
+    secret_status: SecretStatus,
+    keychain_error: Option<ErrorInfo>,
+    /// Vibrancy failed: the UI must use its solid surface.
+    vibrancy_failed: bool,
+    solid_sent: Option<bool>,
+    _app_menu: Option<Menu>,
     rt: tokio::runtime::Runtime,
     proxy: EventLoopProxy<UserEvent>,
     window: Window,
@@ -152,6 +214,69 @@ impl App {
     fn run_js(&self, js: &str) {
         if let Err(e) = self.webview.evaluate_script(js) {
             log(&format!("eval_error {e}"));
+        }
+    }
+
+    /// Hidden Edit menu: an Accessory app has no menu bar, but its key equivalents still
+    /// route Cmd+C/V/X/A/Z to the focused text field (paste into the setup screen).
+    fn build_app_menu(&mut self) {
+        let edit = Submenu::with_items(
+            i18n::t(&self.locale, "menu.edit", &[]),
+            true,
+            &[
+                &PredefinedMenuItem::undo(None),
+                &PredefinedMenuItem::redo(None),
+                &PredefinedMenuItem::separator(),
+                &PredefinedMenuItem::cut(None),
+                &PredefinedMenuItem::copy(None),
+                &PredefinedMenuItem::paste(None),
+                &PredefinedMenuItem::select_all(None),
+            ],
+        );
+        match edit.and_then(|e| Menu::with_items(&[&e])) {
+            Ok(menu) => {
+                menu.init_for_nsapp();
+                self._app_menu = Some(menu);
+            }
+            Err(e) => log(&format!("menu_error {e}")),
+        }
+    }
+
+    /// Builds the service off the main thread; the result arrives as `ServiceReady`.
+    fn spawn_build(&mut self) {
+        self.build_gen += 1;
+        let (gen, proxy, demo) = (self.build_gen, self.proxy.clone(), self.demo);
+        self.rt.spawn_blocking(move || {
+            let (svc, status, err) = if demo {
+                (ac_bar::demo::service(), SecretStatus::default(), None)
+            } else {
+                build_real_service()
+            };
+            let _ = proxy.send_event(UserEvent::ServiceReady(gen, Arc::new(svc), status, err));
+        });
+    }
+
+    fn on_service_ready(&mut self, gen: u64, svc: Arc<Service>, status: SecretStatus, err: Option<ErrorInfo>) {
+        if gen != self.build_gen {
+            return; // a newer build is on its way
+        }
+        if let Some(e) = &err {
+            log(&format!("keychain_error code={e}"));
+        }
+        self.service = Some(svc);
+        self.service_gen = gen;
+        self.secret_status = status;
+        self.keychain_error = err;
+        self.request_snapshot();
+    }
+
+    /// Solid surface when vibrancy failed or the user reduced transparency; re-checked on
+    /// every show since the setting can change while the app runs.
+    fn sync_surface(&mut self) {
+        let solid = self.vibrancy_failed || reduce_transparency();
+        if self.init_sent && self.solid_sent != Some(solid) {
+            self.run_js(&js_call("setSolidSurface", &[json!(solid)]));
+            self.solid_sent = Some(solid);
         }
     }
 
@@ -253,6 +378,7 @@ impl App {
             let (x, y) = self.anchor;
             log(&format!("shown x={x} y={y} w={WIDTH} h={h}"));
         }
+        self.sync_surface();
         // onShow replays the entrance and posts get_state, which refreshes the snapshot.
         self.run_js(&js_call("onShow", &[]));
     }
@@ -261,6 +387,9 @@ impl App {
         if self.window.is_visible() {
             self.window.set_visible(false);
             self.hidden_at = Some(Instant::now());
+            // Blur-hides start here, so the UI learns about them only through this call
+            // (flush the pending temperature, stop timers).
+            self.run_js(&js_call("onHide", &[]));
         }
     }
 
@@ -273,22 +402,28 @@ impl App {
     }
 
     /// At most one snapshot in flight and one queued behind it.
+    /// Before the first service is ready this is a no-op: `ServiceReady` requests one.
     fn request_snapshot(&mut self) {
+        let Some(svc) = self.service.clone() else { return };
         if self.snap_in_flight {
             self.snap_queued = true;
             return;
         }
         self.snap_in_flight = true;
-        let (svc, proxy) = (self.service.clone(), self.proxy.clone());
+        let (gen, proxy) = (self.service_gen, self.proxy.clone());
         self.rt.spawn(async move {
             let views = svc.snapshot().await;
-            let _ = proxy.send_event(UserEvent::Snapshot(views));
+            let _ = proxy.send_event(UserEvent::Snapshot(gen, views));
         });
     }
 
     fn command(&self, ac: String, cmd: Command) {
+        let proxy = self.proxy.clone();
+        let Some(svc) = self.service.clone() else {
+            let _ = proxy.send_event(UserEvent::CommandFailed(ac, err_info(ErrorCode::Io, "service_not_ready")));
+            return;
+        };
         // Not gated by snapshots: Service serializes I/O per AC only.
-        let (svc, proxy) = (self.service.clone(), self.proxy.clone());
         self.rt.spawn(async move {
             let res = svc.command(&ac, cmd).await;
             let _ = proxy.send_event(match res {
@@ -298,13 +433,16 @@ impl App {
         });
     }
 
-    fn on_snapshot(&mut self, views: Vec<AcView>) {
+    fn on_snapshot(&mut self, gen: u64, views: Vec<AcView>) {
         self.snap_in_flight = false;
-        match serde_json::to_value(&views) {
-            Ok(v) => self.run_js(&js_call("onState", &[v])),
-            Err(e) => log(&format!("serialize_error {e}")),
+        // Taken from a service that has since been replaced: stale names/ACs, drop it.
+        if gen == self.service_gen {
+            match serde_json::to_value(&views) {
+                Ok(v) => self.run_js(&js_call("onState", &[v])),
+                Err(e) => log(&format!("serialize_error {e}")),
+            }
+            self.update_tray(&views);
         }
-        self.update_tray(&views);
         if std::mem::take(&mut self.snap_queued) {
             self.request_snapshot();
         }
@@ -328,13 +466,82 @@ impl App {
 
     fn send_init(&mut self) {
         let dict = |l: &Locale| serde_json::from_str::<Value>(i18n::dict_json(l)).unwrap_or(Value::Null);
+        let solid = self.vibrancy_failed || reduce_transparency();
         let payload = json!({
             "locale": self.locale.tag(),
             "dict": dict(&self.locale),
             "fallbackDict": dict(&i18n::resolve("en")),
+            "solidSurface": solid,
         });
         self.run_js(&js_call("onInit", &[payload]));
         self.init_sent = true;
+        self.solid_sent = Some(solid);
+    }
+
+    fn setup_get(&self) {
+        let (proxy, demo) = (self.proxy.clone(), self.demo);
+        let (status, kerr) = (self.secret_status, self.keychain_error.clone());
+        // File read only (the Keychain booleans come from the last service build).
+        self.rt.spawn_blocking(move || {
+            let (cfg, cfg_err) = if demo {
+                (ac_bar::demo::config(), None)
+            } else {
+                load_config_for_setup()
+            };
+            let view = setup::view(&cfg, cfg_err.as_deref(), status, kerr.as_ref(), demo);
+            let _ = proxy.send_event(UserEvent::Call("onSetup", vec![view]));
+        });
+    }
+
+    fn setup_load_remotes(&self, req: setup::RemotesRequest) {
+        let (proxy, demo) = (self.proxy.clone(), self.demo);
+        self.rt.spawn(async move {
+            let res = if demo {
+                tokio::time::sleep(Duration::from_millis(700)).await;
+                Ok(ac_bar::demo::remotes())
+            } else {
+                // Keychain (blank fields) on a blocking thread, then the network calls.
+                let creds = tokio::task::spawn_blocking(move || {
+                    let current = load_config_for_setup().0.tuya.base_url;
+                    setup::remote_creds(&req, Some(&current))
+                })
+                .await
+                .unwrap_or_else(|_| Err(err_info(ErrorCode::Io, "task_failed")));
+                match creds {
+                    Ok((creds, hubs)) => setup::list_remotes(&creds, &hubs).await,
+                    Err(e) => Err(e),
+                }
+            };
+            if let Err(e) = &res {
+                log(&format!("load_remotes_error code={e}"));
+            }
+            let _ = proxy.send_event(UserEvent::Call("onRemotes", vec![result_json(res)]));
+        });
+    }
+
+    fn setup_save(&self, req: setup::SaveRequest) {
+        let proxy = self.proxy.clone();
+        if self.demo {
+            let r: Result<(), _> = Err(err_info(ErrorCode::Invalid, "demo_mode"));
+            let _ = proxy.send_event(UserEvent::Call("onSetupResult", vec![result_json(r)]));
+            return;
+        }
+        self.rt.spawn_blocking(move || {
+            let res = Config::default_path()
+                .map_err(|e| err_info(ErrorCode::Io, &e.to_string()))
+                .and_then(|path| setup::save(&path, req));
+            let saved = res.is_ok();
+            match &res {
+                Ok(cfg) => log(&format!("setup_saved acs={}", cfg.acs.len())),
+                Err(e) => log(&format!("setup_error code={e}")),
+            }
+            let reply = result_json(res.map(|_| true));
+            let _ = proxy.send_event(UserEvent::Call("onSetupResult", vec![reply]));
+            // A failed save (e.g. Keychain denied) must not trigger a rebuild: no second prompt.
+            if saved {
+                let _ = proxy.send_event(UserEvent::Rebuild);
+            }
+        });
     }
 
     fn on_ipc(&mut self, raw: &str, target: &EventLoopWindowTarget<UserEvent>) {
@@ -343,14 +550,10 @@ impl App {
             Err(e) => return log(&format!("ipc_rejected code={e} len={}", raw.len())),
         };
         if self.debug {
-            let kind = match &msg {
-                IpcMsg::GetState => "get_state".to_string(),
-                IpcMsg::Command { .. } => "command".to_string(),
-                IpcMsg::OpenSettings => "open_settings".to_string(),
-                IpcMsg::Hide => "hide".to_string(),
-                IpcMsg::Resize { height } => format!("resize height={height}"),
-            };
-            log(&format!("ipc {kind}"));
+            match &msg {
+                IpcMsg::Resize { height } => log(&format!("ipc resize height={height}")),
+                m => log(&format!("ipc {}", m.kind())),
+            }
         }
         match msg {
             IpcMsg::GetState => {
@@ -360,8 +563,9 @@ impl App {
                 self.request_snapshot();
             }
             IpcMsg::Command { ac, cmd } => self.command(ac, cmd),
-            // ponytail: settings window arrives with the guided setup (Task 9).
-            IpcMsg::OpenSettings => log("open_settings_unavailable"),
+            IpcMsg::SetupGet => self.setup_get(),
+            IpcMsg::SetupLoadRemotes(req) => self.setup_load_remotes(req),
+            IpcMsg::SetupSave(req) => self.setup_save(req),
             IpcMsg::Hide => {
                 self.hide();
                 // Give keyboard focus back to the app that had it before the popover.
@@ -386,15 +590,6 @@ fn main() {
         .enable_all()
         .build()
         .expect("tokio runtime");
-    let service = {
-        let _rt = rt.enter();
-        if demo {
-            ac_bar::demo::service()
-        } else {
-            real_service()
-        }
-    };
-
     let mut event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     // Menu bar only: no Dock icon, no Cmd-Tab entry.
     event_loop.set_activation_policy(ActivationPolicy::Accessory);
@@ -425,15 +620,20 @@ fn main() {
         .with_url(format!("{ORIGIN}index.html"))
         .build_as_child(&window)
         .expect("webview");
-    if let Err(e) = apply_vibrancy(
+    let vibrancy_failed = match apply_vibrancy(
         &window,
         NSVisualEffectMaterial::Popover,
         // Active: stay vibrant even before the window becomes key.
         Some(NSVisualEffectState::Active),
         Some(CORNER_RADIUS),
     ) {
-        log(&format!("vibrancy_error {e}"));
-    }
+        Ok(()) => false,
+        Err(e) => {
+            // The translucent CSS surface would be unreadable without the blur behind it.
+            log(&format!("vibrancy_error {e}"));
+            true
+        }
+    };
 
     let p = proxy.clone();
     TrayIconEvent::set_event_handler(Some(move |e| {
@@ -453,7 +653,15 @@ fn main() {
 
     let mut app = App {
         locale,
-        service: Arc::new(service),
+        demo,
+        service: None,
+        service_gen: 0,
+        build_gen: 0,
+        secret_status: SecretStatus::default(),
+        keychain_error: None,
+        vibrancy_failed,
+        solid_sent: None,
+        _app_menu: None,
         rt,
         proxy,
         window,
@@ -470,6 +678,8 @@ fn main() {
         debug,
     };
     log(if demo { "started mode=demo" } else { "started mode=normal" });
+    // Never on the main thread: the Keychain may block on an access prompt.
+    app.spawn_build();
 
     event_loop.run(move |event, target, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -477,7 +687,8 @@ fn main() {
             // tray-icon must be created on the main thread once the loop is running.
             Event::NewEvents(StartCause::Init) => {
                 app.build_tray(target);
-                app.request_snapshot(); // tray count
+                app.build_app_menu();
+                // The tray count follows the first snapshot, requested by ServiceReady.
                 if std::env::var_os("AC_BAR_SHOW_ON_START").is_some() {
                     // Delayed so the page has loaded and the status item has been laid out.
                     let p = app.proxy.clone();
@@ -512,7 +723,10 @@ fn main() {
                     }
                 }
                 UserEvent::Ipc(raw) => app.on_ipc(&raw, target),
-                UserEvent::Snapshot(views) => app.on_snapshot(views),
+                UserEvent::Snapshot(gen, views) => app.on_snapshot(gen, views),
+                UserEvent::ServiceReady(gen, svc, status, err) => app.on_service_ready(gen, svc, status, err),
+                UserEvent::Rebuild => app.spawn_build(),
+                UserEvent::Call(func, args) => app.run_js(&js_call(func, &args)),
                 UserEvent::CommandOk => app.request_snapshot(),
                 UserEvent::CommandFailed(ac, err) => {
                     let err = serde_json::to_value(&err).unwrap_or(Value::Null);

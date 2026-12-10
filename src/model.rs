@@ -81,6 +81,8 @@ pub enum ErrorCode {
     Remote,
     SetupNeeded,
     Io,
+    /// Input rejected by validation (setup form); `detail` names the problem.
+    Invalid,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,6 +101,7 @@ impl fmt::Display for ErrorInfo {
             ErrorCode::Remote => "remote",
             ErrorCode::SetupNeeded => "setup_needed",
             ErrorCode::Io => "io",
+            ErrorCode::Invalid => "invalid",
         };
         match &self.detail {
             Some(d) => write!(f, "{code}: {d}"),

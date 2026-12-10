@@ -1,11 +1,11 @@
-use ac_bar::ipc::{self, js_call, IpcMsg, MAX_MESSAGE_LEN};
+use ac_bar::ipc::{self, js_call, IpcMsg, MAX_MESSAGE_LEN, MAX_SETUP_MESSAGE_LEN};
 use ac_bar::model::{Command, FanSpeed, Mode};
 use serde_json::json;
 
 #[test]
 fn ipc_parses_all_message_kinds() {
     assert_eq!(ipc::parse(r#"{"type":"get_state"}"#).unwrap(), IpcMsg::GetState);
-    assert_eq!(ipc::parse(r#"{"type":"open_settings"}"#).unwrap(), IpcMsg::OpenSettings);
+    assert_eq!(ipc::parse(r#"{"type":"setup_get"}"#).unwrap(), IpcMsg::SetupGet);
     assert_eq!(ipc::parse(r#"{"type":"hide"}"#).unwrap(), IpcMsg::Hide);
     assert_eq!(
         ipc::parse(r#"{"type":"resize","height":412}"#).unwrap(),
@@ -86,4 +86,73 @@ fn js_call_builder_escapes_line_separators_and_quotes() {
     assert_eq!(back[0], json!(evil));
     assert_eq!(back[1]["detail"], json!(evil));
     assert_eq!(js_call("onShow", &[]), "window.acbar&&window.acbar.onShow();");
+}
+
+const SAVE: &str = r#"{"type":"setup_save","tuya_base_url":"https://openapi.tuyaus.com",
+  "midea":{"name":"Living","host":"192.168.1.5","device_id":"151732605164864"},
+  "tuya":[{"name":"Bed","hub_id":"h1","remote_id":"r1"}],
+  "secrets":{"midea_token":"ab","tuya_secret":"s3cr3t-value"}}"#;
+
+#[test]
+fn ipc_parses_setup_messages() {
+    match ipc::parse(SAVE).unwrap() {
+        IpcMsg::SetupSave(req) => {
+            assert_eq!(req.midea.as_ref().unwrap().device_id, "151732605164864");
+            assert_eq!(req.tuya[0].hub_id, "h1");
+            assert!(req.secrets.midea_key.is_none());
+            // Debug of a parsed message never shows a secret.
+            let dbg = format!("{req:?}");
+            assert!(!dbg.contains("s3cr3t-value"), "{dbg}");
+        }
+        other => panic!("{other:?}"),
+    }
+    // Minimal save: everything optional except the region.
+    let min = ipc::parse(r#"{"type":"setup_save","tuya_base_url":"https://openapi.tuyaus.com"}"#);
+    assert!(matches!(min, Ok(IpcMsg::SetupSave(r)) if r.midea.is_none() && r.tuya.is_empty()));
+    match ipc::parse(r#"{"type":"setup_load_remotes","base_url":"https://openapi.tuyaus.com","hub_ids":["h1","h2"]}"#).unwrap() {
+        IpcMsg::SetupLoadRemotes(r) => {
+            assert_eq!(r.hub_ids, ["h1", "h2"]);
+            assert!(r.access_id.is_none());
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn ipc_rejects_bad_setup_payloads() {
+    for bad in [
+        // missing fields
+        r#"{"type":"setup_save"}"#,
+        r#"{"type":"setup_save","tuya_base_url":"https://x","midea":{"name":"a","host":"1.2.3.4"}}"#,
+        r#"{"type":"setup_save","tuya_base_url":"https://x","tuya":[{"name":"a","remote_id":"r"}]}"#,
+        r#"{"type":"setup_load_remotes","base_url":"https://x"}"#,
+        // wrong types
+        r#"{"type":"setup_save","tuya_base_url":7}"#,
+        r#"{"type":"setup_save","tuya_base_url":"u","midea":{"name":"a","host":"h","device_id":151732605164864}}"#,
+        r#"{"type":"setup_save","tuya_base_url":"u","tuya":{"name":"a"}}"#,
+        r#"{"type":"setup_save","tuya_base_url":"u","secrets":{"midea_token":123}}"#,
+        r#"{"type":"setup_load_remotes","base_url":"u","hub_ids":"h1"}"#,
+        // unknown fields (a typo must not silently drop a secret)
+        r#"{"type":"setup_save","tuya_base_url":"u","secrets":{"midea_tokn":"ab"}}"#,
+        r#"{"type":"setup_save","tuya_base_url":"u","extra":1}"#,
+    ] {
+        assert!(ipc::parse(bad).is_err(), "accepted: {bad}");
+    }
+}
+
+#[test]
+fn ipc_setup_messages_get_a_larger_cap_only() {
+    // A setup message between the two caps parses...
+    let pad = "x".repeat(MAX_MESSAGE_LEN);
+    let save = format!(r#"{{"type":"setup_save","tuya_base_url":"u","tuya":[{{"name":"{pad}","hub_id":"h","remote_id":"r"}}]}}"#);
+    assert!(save.len() > MAX_MESSAGE_LEN && save.len() < MAX_SETUP_MESSAGE_LEN);
+    assert!(matches!(ipc::parse(&save), Ok(IpcMsg::SetupSave(_))));
+    // ...but any other message that size is still rejected.
+    let cmd = format!(r#"{{"type":"command","ac":"{pad}","cmd":{{"set_power":true}}}}"#);
+    assert_eq!(ipc::parse(&cmd).unwrap_err().detail.as_deref(), Some("ipc_too_large"));
+    let get = format!(r#"{{"type":"setup_get","_":"{pad}"}}"#);
+    assert_eq!(ipc::parse(&get).unwrap_err().detail.as_deref(), Some("ipc_too_large"));
+    // And nothing passes the hard cap, setup included.
+    let huge = format!(r#"{{"type":"setup_save","tuya_base_url":"{}"}}"#, "x".repeat(MAX_SETUP_MESSAGE_LEN));
+    assert_eq!(ipc::parse(&huge).unwrap_err().detail.as_deref(), Some("ipc_too_large"));
 }

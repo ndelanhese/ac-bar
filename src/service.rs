@@ -15,8 +15,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub const DEBOUNCE: Duration = Duration::from_millis(400);
-// ponytail: fixed Tuya data center; make it a config field if the account is not on the US DC.
-const TUYA_BASE_URL: &str = "https://openapi.tuyaus.com";
 
 /// Object-safe seam over `Driver` so tests can inject fakes.
 pub trait AcBackend: Send + Sync {
@@ -158,11 +156,16 @@ impl Service {
     /// secret makes only that AC `SetupNeeded` (shown in its snapshot row), never the service.
     /// Only a corrupt `state.json` fails the whole build.
     pub fn from_config(cfg: &Config) -> Result<Service, ErrorInfo> {
+        Self::from_config_with(cfg, &secrets::Snapshot::read())
+    }
+
+    /// Same, with secrets already read (one Keychain pass shared with the setup screen).
+    pub fn from_config_with(cfg: &Config, keys: &secrets::Snapshot) -> Result<Service, ErrorInfo> {
         let store = Arc::new(StateStore::load(&StateStore::default_path())?);
         let results = cfg
             .acs
             .iter()
-            .map(|ac| (ac.clone(), build_backend(ac, &store)))
+            .map(|ac| (ac.clone(), build_backend(ac, &cfg.tuya.base_url, keys, &store)))
             .collect();
         Ok(Self::from_results(results))
     }
@@ -277,13 +280,18 @@ impl Service {
     }
 }
 
-fn build_backend(ac: &AcConfig, store: &Arc<StateStore>) -> BackendResult {
+fn build_backend(
+    ac: &AcConfig,
+    tuya_base_url: &str,
+    keys: &secrets::Snapshot,
+    store: &Arc<StateStore>,
+) -> BackendResult {
     let driver = match &ac.kind {
         Kind::TuyaIr { hub_id, remote_id } => {
             let creds = TuyaCreds {
-                access_id: secrets::get(secrets::TUYA_ACCESS_ID)?,
-                access_secret: secrets::get(secrets::TUYA_SECRET)?,
-                base_url: TUYA_BASE_URL.into(),
+                access_id: keys.get(secrets::TUYA_ACCESS_ID)?,
+                access_secret: keys.get(secrets::TUYA_SECRET)?,
+                base_url: tuya_base_url.into(),
             };
             Driver::TuyaIr(TuyaIrDriver::new(
                 creds,
@@ -293,8 +301,8 @@ fn build_backend(ac: &AcConfig, store: &Arc<StateStore>) -> BackendResult {
             ))
         }
         Kind::Midea { host, device_id } => {
-            let token = hex_secret::<64>(secrets::MIDEA_TOKEN)?;
-            let key = hex_secret::<32>(secrets::MIDEA_KEY)?;
+            let token = hex_secret::<64>(keys, secrets::MIDEA_TOKEN)?;
+            let key = hex_secret::<32>(keys, secrets::MIDEA_KEY)?;
             let host: IpAddr = host.parse().map_err(|_| setup_needed("bad_host"))?;
             Driver::Midea(MideaDriver::new(host, *device_id, token, key))
         }
@@ -303,10 +311,9 @@ fn build_backend(ac: &AcConfig, store: &Arc<StateStore>) -> BackendResult {
 }
 
 /// Keychain holds the msmart-ng token/key as hex; wrong length counts as not set up.
-fn hex_secret<const N: usize>(name: &str) -> Result<[u8; N], ErrorInfo> {
-    let bytes =
-        hex::decode(secrets::get(name)?.trim()).map_err(|_| setup_needed("bad_secret_format"))?;
-    bytes
-        .try_into()
-        .map_err(|_| setup_needed("bad_secret_format"))
+fn hex_secret<const N: usize>(keys: &secrets::Snapshot, name: &str) -> Result<[u8; N], ErrorInfo> {
+    secrets::decode_hex(&keys.get(name)?, N)
+        .ok()
+        .and_then(|b| b.try_into().ok())
+        .ok_or_else(|| setup_needed("bad_secret_format"))
 }

@@ -49,7 +49,8 @@ impl AcBackend for FakeAc {
     }
 }
 
-pub fn service() -> Service {
+/// The demo's config (also shown, read-only, on the setup screen in demo mode).
+pub fn config() -> Config {
     let tuya = |id: &str, name: &str| AcConfig {
         id: id.into(),
         name: name.into(),
@@ -58,7 +59,7 @@ pub fn service() -> Service {
             remote_id: format!("demo-{id}"),
         },
     };
-    let cfg = Config {
+    Config {
         acs: vec![
             AcConfig {
                 id: "living".into(),
@@ -71,7 +72,22 @@ pub fn service() -> Service {
             tuya("bedroom", "Bedroom"),
             tuya("garage", "Garage (always fails)"),
         ],
+        ..Default::default()
+    }
+}
+
+/// Remotes "found" by the demo's Load remotes (never touches the network).
+pub fn remotes() -> Vec<crate::setup::RemoteOut> {
+    let r = |id: &str, name: &str| crate::setup::RemoteOut {
+        hub_id: "demo-hub".into(),
+        id: id.into(),
+        name: name.into(),
     };
+    vec![r("demo-bedroom", "Philco AC"), r("demo-garage", "Samsung AC"), r("demo-tv", "TV")]
+}
+
+pub fn service() -> Service {
+    let cfg = config();
     let ac = |state: AcState, fails: bool| -> Arc<dyn AcBackend> {
         Arc::new(FakeAc {
             state: Mutex::new(state),

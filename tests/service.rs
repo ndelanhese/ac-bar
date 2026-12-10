@@ -122,6 +122,7 @@ fn cfg(ids: &[&str]) -> Config {
                 },
             })
             .collect(),
+        ..Default::default()
     }
 }
 

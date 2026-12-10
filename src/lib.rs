@@ -7,4 +7,5 @@ pub mod model;
 pub mod popover;
 pub mod secrets;
 pub mod service;
+pub mod setup;
 pub mod store;

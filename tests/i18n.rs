@@ -59,7 +59,7 @@ fn every_value_is_non_empty() {
 fn error_keys_cover_every_error_code() {
     // exhaustive match: adding a variant breaks compilation here until listed
     let all = |c: ErrorCode| match c {
-        ErrorCode::Unreachable | ErrorCode::Auth | ErrorCode::Remote | ErrorCode::SetupNeeded | ErrorCode::Io => c,
+        ErrorCode::Unreachable | ErrorCode::Auth | ErrorCode::Remote | ErrorCode::SetupNeeded | ErrorCode::Io | ErrorCode::Invalid => c,
     };
     let variants = [
         ErrorCode::Unreachable,
@@ -67,6 +67,7 @@ fn error_keys_cover_every_error_code() {
         ErrorCode::Remote,
         ErrorCode::SetupNeeded,
         ErrorCode::Io,
+        ErrorCode::Invalid,
     ]
     .map(all);
     for c in variants {
@@ -120,5 +121,24 @@ fn tray_tooltip_has_singular_form_in_every_locale() {
     assert_eq!(t(&resolve("pt-BR"), "tray.tooltip_one", &p), "1 de 3 ligado");
     for (name, m) in both() {
         assert!(m.contains_key("tray.tooltip_one"), "{name} lacks tray.tooltip_one");
+    }
+}
+
+#[test]
+fn setup_detail_tokens_have_messages() {
+    for token in ac_bar::setup::DETAIL_TOKENS {
+        for (loc, m) in both() {
+            assert!(m.contains_key(&format!("error.detail.{token}")), "{loc} lacks error.detail.{token}");
+        }
+    }
+}
+
+#[test]
+fn tuya_regions_have_labels() {
+    for (id, url) in ac_bar::config::TUYA_REGIONS {
+        assert!(url.starts_with("https://openapi"), "{url}");
+        for (loc, m) in both() {
+            assert!(m.contains_key(&format!("setup.region.{id}")), "{loc} lacks setup.region.{id}");
+        }
     }
 }

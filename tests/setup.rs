@@ -1,0 +1,286 @@
+//! Setup save/validation. Uses the keyring-core mock store (never the real Keychain). The
+//! default store is process-global, so every test installs a fresh mock under one lock.
+use ac_bar::config::{Config, Kind};
+use ac_bar::model::ErrorCode;
+use ac_bar::secrets;
+use ac_bar::setup::{self, SaveRequest};
+use std::collections::BTreeMap;
+use std::sync::{Mutex, MutexGuard};
+
+static KEYCHAIN: Mutex<()> = Mutex::new(());
+
+fn mock_keychain() -> MutexGuard<'static, ()> {
+    let g = KEYCHAIN.lock().unwrap_or_else(|e| e.into_inner());
+    keyring_core::set_default_store(keyring_core::mock::Store::new().unwrap());
+    g
+}
+
+const TOKEN: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
+const KEY: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0";
+const ACCESS_ID: &str = "accessidSECRETxyz123";
+const ACCESS_SECRET: &str = "accesssecretSECRETabc456";
+
+fn request(token: &str) -> SaveRequest {
+    let body = serde_json::json!({
+        "tuya_base_url": "https://openapi.tuyaeu.com",
+        "midea": { "name": "Living room", "host": "192.168.1.50", "device_id": "151732605164864" },
+        "tuya": [
+            { "name": "Bedroom", "hub_id": "hubA", "remote_id": "remote1" },
+            { "name": "Office", "hub_id": "hubB", "remote_id": "remote2" }
+        ],
+        "secrets": {
+            "midea_token": token,
+            "midea_key": KEY,
+            "tuya_access_id": ACCESS_ID,
+            "tuya_secret": ACCESS_SECRET
+        }
+    });
+    serde_json::from_value(body).unwrap()
+}
+
+#[test]
+fn setup_writes_config_without_secrets() {
+    let _k = mock_keychain();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ac-bar/config.toml");
+    let cfg = setup::save(&path, request(TOKEN)).unwrap();
+
+    let text = std::fs::read_to_string(&path).unwrap();
+    for secret in [
+        TOKEN,
+        KEY,
+        ACCESS_ID,
+        ACCESS_SECRET,
+        "SECRET",
+        &TOKEN[..16],
+        &KEY[..16],
+    ] {
+        assert!(
+            !text.contains(secret),
+            "config.toml contains a secret: {secret}"
+        );
+    }
+    assert!(!text.to_lowercase().contains("token") && !text.to_lowercase().contains("secret"));
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    // Secrets went to the Keychain (normalized hex), config holds the rest.
+    assert_eq!(secrets::get(secrets::MIDEA_TOKEN).unwrap(), TOKEN);
+    assert_eq!(secrets::get(secrets::MIDEA_KEY).unwrap(), KEY);
+    assert_eq!(secrets::get(secrets::TUYA_ACCESS_ID).unwrap(), ACCESS_ID);
+    assert_eq!(secrets::get(secrets::TUYA_SECRET).unwrap(), ACCESS_SECRET);
+    assert_eq!(Config::load(&path).unwrap(), cfg);
+    assert_eq!(cfg.tuya.base_url, "https://openapi.tuyaeu.com");
+    assert_eq!(cfg.acs.len(), 3);
+    assert_eq!(
+        cfg.acs[0].kind,
+        Kind::Midea {
+            host: "192.168.1.50".into(),
+            device_id: 151732605164864
+        }
+    );
+    assert_eq!(
+        cfg.acs[2].kind,
+        Kind::TuyaIr {
+            hub_id: "hubB".into(),
+            remote_id: "remote2".into()
+        }
+    );
+}
+
+#[test]
+fn keychain_denied_returns_actionable_error() {
+    // [RF 5] Denied Keychain: one typed error with a detail token the UI can translate,
+    // no retry (later secrets are not attempted), and no config written.
+    let _k = mock_keychain();
+    let entry = keyring_core::Entry::new(secrets::SERVICE, secrets::MIDEA_TOKEN).unwrap();
+    let mock: &keyring_core::mock::Cred = entry.as_any().downcast_ref().unwrap();
+    mock.set_error(keyring_core::Error::NoStorageAccess("denied".into()));
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let err = setup::save(&path, request(TOKEN)).unwrap_err();
+    assert_eq!(err.code, ErrorCode::SetupNeeded);
+    let detail = err.detail.clone().unwrap();
+    assert_eq!(detail, "no_storage_access");
+    assert!(!path.exists(), "config written after a Keychain failure");
+    assert!(
+        secrets::get(secrets::TUYA_ACCESS_ID).is_err(),
+        "kept going after a denial"
+    );
+
+    for locale in [
+        include_str!("../locales/en.json"),
+        include_str!("../locales/pt-BR.json"),
+    ] {
+        let m: BTreeMap<String, String> = serde_json::from_str(locale).unwrap();
+        assert!(
+            m.contains_key(&format!("error.detail.{detail}")),
+            "no locale key for {detail}"
+        );
+    }
+}
+
+#[test]
+fn hex_secret_validation_never_echoes_value() {
+    let _k = mock_keychain();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let cases = [
+        (format!("zz{}", &TOKEN[2..]), "token_not_hex"),
+        (TOKEN[..126].to_string(), "token_length"),
+        (format!("{TOKEN}00"), "token_length"),
+    ];
+    for (bad, token) in cases {
+        let req = request(&bad);
+        let shown = format!("{req:?}");
+        assert!(
+            !shown.contains(&bad[4..40]),
+            "request Debug leaks the secret"
+        );
+        let err = setup::save(&path, req).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Invalid);
+        assert_eq!(err.detail.as_deref(), Some(token));
+        let all = format!("{err:?} {err}");
+        assert!(!all.contains(&bad[4..40]), "error echoes the secret: {all}");
+        assert!(!path.exists());
+    }
+    // Whitespace around a pasted value and upper case are accepted and normalized.
+    setup::save(&path, request(&format!("  {}\n", TOKEN.to_uppercase()))).unwrap();
+    assert_eq!(secrets::get(secrets::MIDEA_TOKEN).unwrap(), TOKEN);
+}
+
+#[test]
+fn missing_secrets_fall_back_to_keychain_or_fail_typed() {
+    let _k = mock_keychain();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let mut req = request(TOKEN);
+    req.secrets = Default::default();
+    // Nothing in the Keychain and nothing typed: the first missing secret is reported.
+    let err = setup::save(&path, req).unwrap_err();
+    assert_eq!(
+        (err.code, err.detail.as_deref()),
+        (ErrorCode::Invalid, Some("token_missing"))
+    );
+
+    // Saved once, then saved again with blank secret fields: the stored ones are kept.
+    setup::save(&path, request(TOKEN)).unwrap();
+    let mut req = request(TOKEN);
+    req.secrets = Default::default();
+    req.tuya[0].name = "Kids".into();
+    let cfg = setup::save(&path, req).unwrap();
+    assert_eq!(cfg.acs[1].name, "Kids");
+    assert_eq!(secrets::get(secrets::MIDEA_TOKEN).unwrap(), TOKEN);
+}
+
+#[test]
+fn validation_rejects_bad_fields_with_tokens() {
+    let _k = mock_keychain();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let check = |edit: &dyn Fn(&mut SaveRequest), want: &str| {
+        let mut req = request(TOKEN);
+        edit(&mut req);
+        let err = setup::save(&path, req).unwrap_err();
+        assert_eq!(err.detail.as_deref(), Some(want));
+        assert!(!path.exists());
+    };
+    check(
+        &|r| r.tuya_base_url = "https://evil.example.com".into(),
+        "region_invalid",
+    );
+    check(
+        &|r| r.midea.as_mut().unwrap().host = "living.local".into(),
+        "host_invalid",
+    );
+    check(
+        &|r| r.midea.as_mut().unwrap().device_id = "12a".into(),
+        "device_id_invalid",
+    );
+    check(
+        &|r| r.midea.as_mut().unwrap().device_id = "0".into(),
+        "device_id_invalid",
+    );
+    check(
+        &|r| r.midea.as_mut().unwrap().name = "   ".into(),
+        "name_missing",
+    );
+    check(&|r| r.tuya[0].name = "x".repeat(65), "name_too_long");
+    check(
+        &|r| r.tuya[0].hub_id = "../v1.0/devices".into(),
+        "hub_id_invalid",
+    );
+    check(&|r| r.tuya[1].remote_id = "a b".into(), "remote_id_invalid");
+    check(
+        &|r| r.tuya[1].remote_id = "remote1".into(),
+        "remote_duplicate",
+    );
+    check(&|r| r.secrets.midea_key = Some("abc".into()), "key_length");
+}
+
+#[test]
+fn partial_setup_and_stable_ids() {
+    let _k = mock_keychain();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    // Midea only: Tuya secrets are not required.
+    let mut req = request(TOKEN);
+    req.tuya.clear();
+    req.secrets.tuya_access_id = None;
+    req.secrets.tuya_secret = None;
+    let cfg = setup::save(&path, req).unwrap();
+    assert_eq!(cfg.acs.len(), 1);
+    let midea_id = cfg.acs[0].id.clone();
+
+    // Ids of existing ACs survive a re-save (state.json and the UI key on them).
+    let cfg = setup::save(&path, request(TOKEN)).unwrap();
+    assert_eq!(cfg.acs[0].id, midea_id);
+    let again = setup::save(&path, request(TOKEN)).unwrap();
+    assert_eq!(cfg, again);
+}
+
+#[test]
+fn secret_status_reports_booleans_only() {
+    let _k = mock_keychain();
+    secrets::set(secrets::MIDEA_KEY, KEY).unwrap();
+    let (status, err) = setup::secret_status();
+    assert!(err.is_none());
+    assert!(
+        status.midea_key && !status.midea_token && !status.tuya_access_id && !status.tuya_secret
+    );
+    let json = serde_json::to_string(&status).unwrap();
+    assert!(!json.contains(KEY));
+
+    // A denial stops the pass at the first failure (one prompt at most, no loop).
+    let entry = keyring_core::Entry::new(secrets::SERVICE, secrets::MIDEA_TOKEN).unwrap();
+    let mock: &keyring_core::mock::Cred = entry.as_any().downcast_ref().unwrap();
+    mock.set_error(keyring_core::Error::NoStorageAccess("denied".into()));
+    let (_, err) = setup::secret_status();
+    assert_eq!(err.unwrap().detail.as_deref(), Some("no_storage_access"));
+}
+
+#[test]
+fn setup_view_carries_config_and_booleans_only() {
+    let _k = mock_keychain();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let cfg = setup::save(&path, request(TOKEN)).unwrap();
+    let (status, err) = setup::secret_status();
+    let v = setup::view(&cfg, None, status, err.as_ref(), false);
+    assert_eq!(v["config"]["tuya_base_url"], "https://openapi.tuyaeu.com");
+    assert_eq!(v["config"]["midea"]["device_id"], "151732605164864");
+    assert_eq!(v["config"]["tuya"][1]["hub_id"], "hubB");
+    assert_eq!(v["secrets"]["midea_token"], true);
+    assert_eq!(
+        v["regions"].as_array().unwrap().len(),
+        ac_bar::config::TUYA_REGIONS.len()
+    );
+    let text = v.to_string();
+    for secret in [TOKEN, KEY, ACCESS_ID, ACCESS_SECRET] {
+        assert!(!text.contains(secret));
+    }
+}

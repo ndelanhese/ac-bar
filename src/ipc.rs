@@ -1,21 +1,45 @@
 //! JS <-> Rust bridge: parsing of messages posted by the UI and safe building of the
 //! `window.acbar.*` calls evaluated in the webview.
 use crate::model::{Command, ErrorCode, ErrorInfo};
+use crate::setup::{RemotesRequest, SaveRequest};
 use serde::Deserialize;
 use serde_json::Value;
 
-/// Longer messages are dropped unparsed; the largest legit one is well under 200 bytes.
+/// Longer messages are dropped; the largest legit one is well under 200 bytes.
 pub const MAX_MESSAGE_LEN: usize = 4096;
+/// Hard cap, checked before parsing. Only setup forms (names, ids, pasted secrets) may be
+/// larger than [`MAX_MESSAGE_LEN`]; a full one is about 1.5 KB.
+pub const MAX_SETUP_MESSAGE_LEN: usize = 16 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum IpcMsg {
     GetState,
     Command { ac: String, cmd: Command },
-    OpenSettings,
     Hide,
     /// Natural content height of the popover, in CSS pixels.
     Resize { height: f64 },
+    /// Setup screen opened: reply `onSetup` (non-secret config + "secret is set" booleans).
+    SetupGet,
+    /// Reply `onRemotes`.
+    SetupLoadRemotes(RemotesRequest),
+    /// Reply `onSetupResult`; on success the service is rebuilt and `onState` follows.
+    SetupSave(SaveRequest),
+}
+
+impl IpcMsg {
+    /// Kind only, for logs: never the payload (setup messages carry secrets).
+    pub fn kind(&self) -> &'static str {
+        match self {
+            IpcMsg::GetState => "get_state",
+            IpcMsg::Command { .. } => "command",
+            IpcMsg::Hide => "hide",
+            IpcMsg::Resize { .. } => "resize",
+            IpcMsg::SetupGet => "setup_get",
+            IpcMsg::SetupLoadRemotes(_) => "setup_load_remotes",
+            IpcMsg::SetupSave(_) => "setup_save",
+        }
+    }
 }
 
 fn bad(detail: &str) -> ErrorInfo {
@@ -26,10 +50,15 @@ fn bad(detail: &str) -> ErrorInfo {
 }
 
 pub fn parse(raw: &str) -> Result<IpcMsg, ErrorInfo> {
-    if raw.len() > MAX_MESSAGE_LEN {
+    if raw.len() > MAX_SETUP_MESSAGE_LEN {
         return Err(bad("ipc_too_large"));
     }
-    serde_json::from_str(raw).map_err(|_| bad("ipc_bad_message"))
+    let msg: IpcMsg = serde_json::from_str(raw).map_err(|_| bad("ipc_bad_message"))?;
+    let setup_form = matches!(msg, IpcMsg::SetupSave(_) | IpcMsg::SetupLoadRemotes(_));
+    if raw.len() > MAX_MESSAGE_LEN && !setup_form {
+        return Err(bad("ipc_too_large"));
+    }
+    Ok(msg)
 }
 
 /// `window.acbar&&window.acbar.<func>(<args>);` with every argument emitted by serde_json.
