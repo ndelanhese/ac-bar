@@ -7,6 +7,22 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Setup: **Get token and key** signs in once to the user's own Midea SmartHome (MSmartHome)
+  account, fetches the unit's token and key (port of msmart-ng's SmartHome cloud client,
+  little-endian udpid first, big-endian only when the unit rejects the pair) and confirms them
+  with a handshake. No terminal or Python needed; msmart-ng stays as a documented fallback.
+  The password is never stored and is wiped after the call; the keys never reach the UI and
+  wait for Save in a host-side slot (cleared on save, setup close, a new fetch or after
+  10 minutes). msmart-ng's shared default accounts are not used.
+- A "How do I do this?" guide in setup (same password as the phone app, Apple/Google sign-in,
+  own device, phone app closed, same Wi-Fi) and actionable messages for every cloud error.
+
+### Changed
+
+- The Midea setup copy, the onboarding hand-off and the README now lead with the in-app path.
+
 ## [0.2.0] - 2026-12-10
 
 ### Added

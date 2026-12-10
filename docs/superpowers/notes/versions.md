@@ -14,6 +14,34 @@ Versions from `cargo search`; APIs from Context7 docs. Pin only when a task firs
 | reqwest | 0.13 | rustls is the default TLS; `features = ["json"]`; `native-tls` is opt-in |
 | serde / toml / thiserror / dirs | 1 / 1 / 2 / 7 | already in use |
 
+## Midea SmartHome cloud (researched 2026-12-10, feature "Get token and key")
+
+- Oracle: msmart-ng **2026.11.1** `msmart/cloud.py` (`SmartHomeCloud`, `_Security`), `msmart/lan.py`
+  (`Security.udpid`), `msmart/discover.py` (`_authenticate_device`: little-endian udpid first,
+  big-endian only after the unit rejects the pair with an `AuthenticationError`). Vectors:
+  `tools/gen_midea_cloud_vectors.py` calls `_Security` and `Security.udpid` directly (synthetic inputs).
+- msmart-ng's own `discover` uses `NetHomePlusCloud` with built-in shared accounts; ac-bar uses
+  `SmartHomeCloud` (global server `https://mp-prod.appsmb.com`, app id 1010) with the user's own
+  account only. China server (`mp-prod.smartmidea.net`, other keys) not ported.
+- getToken on SmartHome needs `applianceCodes` (else code 3004) and only answers for the account
+  that owns the unit (empty tokenlist otherwise; 3201 when bound to another account):
+  msmart-ng PR #288, https://github.com/mill1000/midea-msmart/pull/288 (release 2026.8.1,
+  https://github.com/mill1000/midea-msmart/releases).
+- Error codes: 3101 wrong password, 3102 unknown account, 3106/3144 dead session, 3301 bad app
+  key, 7610 account locked (~5 min), 9999 transient, 65027 too many signed-in devices:
+  midea-local `midealocal/exceptions.py` (https://github.com/rokam/midea-local) and
+  midea-beautiful-air `cloud.py` (https://github.com/nbogojevic/midea-beautiful-air).
+  midea-local also returns both endian pairs and lets the device decide, and does a region
+  re-route (`/v1/unitcenter/router/user/name`, `/v1/multicloud/platform/user/route`) that
+  msmart-ng does not: not ported (region mismatch surfaces as 3102).
+- MSmartHome "set a password for an Apple/Google account": no official Midea page found
+  (searches 2026-12-10); the in-app steps are generic and flagged as such.
+- Crates: `zeroize` 1 (already in the tree via aws-lc-rs) wraps the password, access token and
+  keys; `Zeroizing<T>: Deserialize` needs the `serde` feature, so `Password` deserializes a
+  `String` and wraps it. `getrandom` 0.4 (already in Cargo.lock) for request nonces
+  (`getrandom::fill`). reqwest 0.13: per-request `RequestBuilder::timeout`, body read with
+  `Response::chunk` against a 64 KiB cap (Context7 docs).
+
 ## macOS menu-bar popover gotchas
 
 - **Main thread**: tray-icon must be created on the main thread AFTER the event loop is running
