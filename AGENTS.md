@@ -14,8 +14,9 @@ ac-bar is a macOS menu bar app in Rust that controls air conditioners from one p
 Stack: `tao` (event loop) + `wry` (WKWebView popover) + `tray-icon` + `window-vibrancy` on the
 main thread; `tokio` and `reqwest` (rustls with the macOS trust store, system proxy) for I/O.
 The UI is plain HTML/CSS/JS in `ui/`, embedded in the binary. English and pt-BR are shipped.
-Status: alpha. Unit and integration tested; Midea discovery checked once on a real LAN (it
-matched msmart-ng); control not yet verified against real hardware.
+Status: alpha. Unit and integration tested; Midea discovery found a unit on a real LAN (same
+result as msmart-ng). Midea control, Tuya control and the Tuya hub listing are still unverified
+on real hardware.
 
 ## Repository layout
 
@@ -41,7 +42,6 @@ matched msmart-ng); control not yet verified against real hardware.
 | `tests/` | Rust integration tests; `tests/js/` Node UI tests; `tests/fixtures/` dummy vectors |
 | `examples/` | Manual smoke tests against real hardware (never run in CI) |
 | `scripts/bundle.sh` | Builds `target/bundle/ac-bar.app` (ad-hoc signed; `TARGETS=...` for a universal binary) |
-| `scripts/make-dmg.sh` | Universal app + drag-to-Applications DMG + `.sha256` in `target/dmg/` |
 | `scripts/make-dmg.sh` | Universal ad-hoc signed DMG + SHA-256, built locally; see `docs/RELEASING.md` |
 | `tools/` | Python generators for test vectors, the tray icon and the app icon (`assets/AppIcon.icns`) |
 | `docs/` | Design spec, plan, UI screenshots |
@@ -120,15 +120,19 @@ a workflow lint on `macos-latest`.
   (3 s), `MAX_DATAGRAMS` replies and `MAX_DEVICES` units. It **never** opens a TCP connection to
   a unit (it accepts only one) and never needs a secret; V1 (XML) replies are ignored because
   reading them would take TCP. `parse_reply` takes untrusted bytes: size-capped, every slice
-  checked, no panics (fuzz-style test in `tests/discovery.rs`). The host is the sender address.
+  checked, no panics (fuzz-style test in `tests/discovery.rs`). The host is the sender address;
+  replies from outside the receiving interface's subnet are dropped, units are deduped by id and
+  host, and a socket error waits out its read slice (no busy loop).
   Serial and access-point name contain the MAC: they never go to IPC or logs, and `MideaFound`'s
   `Debug` redacts host and id; logs carry counts and error codes only. One scan at a time
-  (`App::discovering`), on a blocking thread; `--demo` returns canned units.
+  (`App::discovering`; an overlapping request gets `scan_busy`), on a blocking thread; replies
+  echo the request id; `--demo` returns canned units.
 - **Tuya hub listing.** `tuya_ir::list_hubs` pages `GET /v2.0/cloud/thing/device` (cursor
   `last_id`, `page_size` 20, at most `MAX_HUB_PAGES`, stops on a short page or a cursor that does
   not move) and keeps category `wnykq` only; it returns id, name and online flag, never the local
   key or IP. API-not-subscribed/permission codes are `Remote` with `tuya_*` detail tokens
-  (`tuya_ir::DETAIL_TOKENS`), not `Auth`. One listing at a time (`App::listing_hubs`).
+  (`tuya_ir::DETAIL_TOKENS`), not `Auth`. Bounded by `HUB_LIST_TIMEOUT` (12 s, below the UI's
+  15 s); names lose control and bidi characters. One listing at a time (`App::listing_hubs`).
 - **Releases are local.** Built with `scripts/make-dmg.sh` on the maintainer's Mac and uploaded with
   `gh release create` (`docs/RELEASING.md`). No release workflow, no secrets in CI.
 

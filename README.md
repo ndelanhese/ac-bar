@@ -148,7 +148,7 @@ Leave blank to keep it."
 ### 1. Midea: IP address, device ID, token and key (msmart-ng)
 
 You do not need to look up the **IP address** and **device ID**: on the setup screen,
-**Find my air conditioner** asks the network which Midea units are there (one UDP broadcast,
+**Find my air conditioner** asks the network which Midea units are there (a short UDP broadcast,
 about 3 seconds, the same discovery message msmart-ng uses; no connection to the unit and no
 secret involved) and lists what answered. Pick yours and both fields are filled in. If nothing
 answers: the Mac and the AC must be on the same Wi-Fi, ac-bar must be allowed in System Settings
