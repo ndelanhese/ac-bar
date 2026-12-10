@@ -1,5 +1,6 @@
-//! `Service::from_config` talks to the Tuya data center named in the config. Own test binary:
-//! it points HOME at a temp dir (state.json lives under it) and installs the mock Keychain.
+//! The service built from config talks to the Tuya data center named in the config. Own test
+//! binary: it installs the mock Keychain. Hermetic: state.json in a temp dir, and a no-proxy
+//! HTTP client so a system proxy on the test machine cannot intercept the loopback mock.
 use ac_bar::config::{AcConfig, Config, Kind, TuyaSettings};
 use ac_bar::model::Command;
 use ac_bar::secrets;
@@ -11,7 +12,6 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 #[tokio::test]
 async fn from_config_uses_configured_tuya_base_url() {
     let home = tempfile::tempdir().unwrap();
-    std::env::set_var("HOME", home.path());
     keyring_core::set_default_store(keyring_core::mock::Store::new().unwrap());
     secrets::set(secrets::TUYA_ACCESS_ID, "id").unwrap();
     secrets::set(secrets::TUYA_SECRET, "secret").unwrap();
@@ -46,7 +46,9 @@ async fn from_config_uses_configured_tuya_base_url() {
             },
         }],
     };
-    let svc = Service::from_config(&cfg).unwrap();
+    let state = home.path().join("state.json");
+    let http = ac_bar::net::client_builder().no_proxy().build().unwrap();
+    let svc = Service::from_parts(&cfg, &secrets::Snapshot::read(), &state, Some(http)).unwrap();
     svc.command("bed", Command::SetPower(true)).await.unwrap();
     let paths: Vec<String> = server
         .received_requests()
@@ -56,5 +58,5 @@ async fn from_config_uses_configured_tuya_base_url() {
         .map(|r| r.url.path().to_string())
         .collect();
     assert!(paths.contains(&"/v1.0/token".to_string()), "{paths:?}");
-    assert!(home.path().join(".config/ac-bar/state.json").exists());
+    assert!(state.exists());
 }

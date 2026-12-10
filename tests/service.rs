@@ -204,7 +204,10 @@ async fn missing_secret_maps_to_setup_needed() {
     assert_eq!(e.code, ErrorCode::SetupNeeded);
     assert_eq!(e.detail.as_deref(), Some("no_entry"));
 
-    let svc = Service::from_config(&cfg(&["a"])).unwrap();
+    // Hermetic: state.json in a temp dir, never the real ~/.config/ac-bar.
+    let dir = tempfile::tempdir().unwrap();
+    let keys = ac_bar::secrets::Snapshot::read();
+    let svc = Service::from_parts(&cfg(&["a"]), &keys, &dir.path().join("state.json"), None).unwrap();
     let snap = svc.snapshot().await;
     assert_eq!(
         snap[0].state.as_ref().unwrap_err().code,
@@ -382,4 +385,26 @@ async fn snapshot_does_not_hold_lock_across_debounce_sleep() {
     assert_eq!(t.temp_c, 28);
     cmd.await.unwrap().unwrap();
     assert_eq!(a.sent(), vec![Command::SetTemp(28)]);
+}
+
+#[tokio::test]
+async fn corrupt_or_empty_state_json_is_quarantined_and_service_still_builds() {
+    // An empty or garbage state.json must not lock the app in the empty state: it is moved
+    // aside to state.json.corrupt (replacing an older one) and the service starts empty.
+    for content in ["", "{not json"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let corrupt = dir.path().join("state.json.corrupt");
+        std::fs::write(&corrupt, "older").unwrap();
+        std::fs::write(&path, content).unwrap();
+        let svc = Service::from_parts(&cfg(&["a"]), &ac_bar::secrets::Snapshot::empty(), &path, None)
+            .expect("service builds despite a corrupt state.json");
+        assert_eq!(svc.snapshot().await.len(), 1);
+        assert_eq!(std::fs::read_to_string(&corrupt).unwrap(), content);
+        assert!(!path.exists(), "corrupt file moved aside");
+        // And the store is usable again.
+        let store = ac_bar::store::StateStore::load(&path).unwrap();
+        store.put("k", &AcState::default_off()).unwrap();
+        assert!(ac_bar::store::StateStore::load(&path).unwrap().get("k").is_some());
+    }
 }

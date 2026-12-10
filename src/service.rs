@@ -11,6 +11,7 @@ use serde::ser::{SerializeMap, Serializer};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -154,18 +155,29 @@ impl Service {
 
     /// Builds real drivers from config + Keychain. Secrets are read per AC kind: a missing
     /// secret makes only that AC `SetupNeeded` (shown in its snapshot row), never the service.
-    /// Only a corrupt `state.json` fails the whole build.
+    /// Only an unreadable `state.json` fails the whole build (a corrupt one is quarantined).
     pub fn from_config(cfg: &Config) -> Result<Service, ErrorInfo> {
         Self::from_config_with(cfg, &secrets::Snapshot::read())
     }
 
     /// Same, with secrets already read (one Keychain pass shared with the setup screen).
     pub fn from_config_with(cfg: &Config, keys: &secrets::Snapshot) -> Result<Service, ErrorInfo> {
-        let store = Arc::new(StateStore::load(&StateStore::default_path())?);
+        Self::from_parts(cfg, keys, &StateStore::default_path(), None)
+    }
+
+    /// Same, with an explicit `state.json` path and, for tests, a fixed HTTP client for the
+    /// Tuya drivers (`None`: a fresh system-proxy client per request).
+    pub fn from_parts(
+        cfg: &Config,
+        keys: &secrets::Snapshot,
+        state_path: &Path,
+        http: Option<reqwest::Client>,
+    ) -> Result<Service, ErrorInfo> {
+        let store = Arc::new(StateStore::load(state_path)?);
         let results = cfg
             .acs
             .iter()
-            .map(|ac| (ac.clone(), build_backend(ac, &cfg.tuya.base_url, keys, &store)))
+            .map(|ac| (ac.clone(), build_backend(ac, &cfg.tuya.base_url, keys, &store, http.as_ref())))
             .collect();
         Ok(Self::from_results(results))
     }
@@ -285,6 +297,7 @@ fn build_backend(
     tuya_base_url: &str,
     keys: &secrets::Snapshot,
     store: &Arc<StateStore>,
+    http: Option<&reqwest::Client>,
 ) -> BackendResult {
     let driver = match &ac.kind {
         Kind::TuyaIr { hub_id, remote_id } => {
@@ -293,12 +306,11 @@ fn build_backend(
                 access_secret: keys.get(secrets::TUYA_SECRET)?,
                 base_url: tuya_base_url.into(),
             };
-            Driver::TuyaIr(TuyaIrDriver::new(
-                creds,
-                hub_id.clone(),
-                remote_id.clone(),
-                store.clone(),
-            ))
+            let d = TuyaIrDriver::new(creds, hub_id.clone(), remote_id.clone(), store.clone());
+            Driver::TuyaIr(match http {
+                Some(c) => d.with_http_client(c.clone()),
+                None => d,
+            })
         }
         Kind::Midea { host, device_id } => {
             let token = hex_secret::<64>(keys, secrets::MIDEA_TOKEN)?;

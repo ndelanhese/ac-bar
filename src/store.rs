@@ -24,10 +24,17 @@ impl StateStore {
             .join(".config/ac-bar/state.json")
     }
 
-    /// Missing file = empty store; unreadable or corrupt file = `Io` error.
+    /// Missing file = empty store; unreadable file = `Io` error. A corrupt (or empty) file is
+    /// moved aside to `state.json.corrupt` (replacing an older one) and the store starts empty:
+    /// it only holds last-sent IR states, and keeping it would block the app forever.
     pub fn load(path: &Path) -> Result<Self, ErrorInfo> {
         let map = match std::fs::read_to_string(path) {
-            Ok(s) => serde_json::from_str(&s).map_err(io_err)?,
+            Ok(s) => serde_json::from_str(&s).unwrap_or_else(|e: serde_json::Error| {
+                // Category only: never the content or serde's message (it quotes input).
+                eprintln!("ac-bar: state_corrupt code={:?}", e.classify());
+                let _ = std::fs::rename(path, path.with_extension("json.corrupt"));
+                HashMap::new()
+            }),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
             Err(e) => return Err(io_err(e)),
         };
@@ -56,7 +63,14 @@ impl StateStore {
             std::fs::create_dir_all(dir).map_err(io_err)?;
         }
         let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(map).map_err(io_err)?).map_err(io_err)?;
-        std::fs::rename(&tmp, path).map_err(io_err)
+        let bytes = serde_json::to_vec_pretty(map).map_err(io_err)?;
+        let write = || -> std::io::Result<()> {
+            let mut f = std::fs::File::create(&tmp)?;
+            std::io::Write::write_all(&mut f, &bytes)?;
+            // Data on disk before the rename, so a crash never leaves an empty state.json.
+            f.sync_all()?;
+            std::fs::rename(&tmp, path)
+        };
+        write().map_err(io_err)
     }
 }
