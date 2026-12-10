@@ -1,8 +1,11 @@
 //! Midea UDP discovery: reply parsing (vectors checked by msmart-ng), target selection, the scan
 //! loop over a fake transport. No real network.
-use ac_bar::discovery::{self, discover_midea, parse_reply, targets, Target, Transport, PORTS};
+use ac_bar::discovery::{
+    self, discover_midea, parse_reply, poll_socks, targets, Sock, Target, Transport, PORTS,
+};
 use ac_bar::net::Iface;
 use serde_json::Value;
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
@@ -150,11 +153,13 @@ fn targets_are_physical_ipv4_interfaces_with_directed_broadcast() {
             Target {
                 index: 7,
                 src: Ipv4Addr::new(192, 168, 1, 10),
+                prefix_len: 24,
                 broadcast: Some(Ipv4Addr::new(192, 168, 1, 255)),
             },
             Target {
                 index: 9,
                 src: Ipv4Addr::new(10, 9, 8, 7),
+                prefix_len: 32,
                 broadcast: None,
             },
         ]
@@ -271,4 +276,112 @@ fn failed_send_is_a_typed_unreachable_error() {
     let e = discover_midea(&mut t, Duration::from_millis(50)).unwrap_err();
     assert_eq!(e.code, ac_bar::model::ErrorCode::Unreachable);
     assert_eq!(e.detail.as_deref(), Some("no_route"));
+}
+
+#[test]
+fn a_spoofed_reply_with_the_same_id_cannot_hide_the_real_unit() {
+    // Same device id from two hosts: both are listed (the user sees two and can tell).
+    let (v3, from, _) = reply("v3_ac");
+    let spoof = SocketAddr::new("192.0.2.66".parse().unwrap(), 6445);
+    let mut t = Fake {
+        tick: Duration::from_millis(1),
+        ..Default::default()
+    };
+    t.inbox.push_back((v3.clone(), spoof));
+    t.inbox.push_back((v3.clone(), from));
+    t.inbox.push_back((v3, from));
+    let found = discover_midea(&mut t, Duration::from_millis(500)).unwrap();
+    let hosts: Vec<_> = found.iter().map(|d| d.host).collect();
+    assert_eq!(hosts, vec![spoof.ip(), from.ip()]);
+}
+
+#[test]
+fn junk_does_not_use_up_the_reply_budget() {
+    let (v3, from, _) = reply("v3_ac");
+    let mut t = Fake {
+        tick: Duration::from_micros(10),
+        ..Default::default()
+    };
+    for _ in 0..(discovery::MAX_DATAGRAMS * 2) {
+        t.inbox.push_back((b"junk".to_vec(), from));
+        t.inbox.push_back((discovery::DISCOVERY_MSG.to_vec(), from)); // our own echo
+    }
+    t.inbox.push_back((v3, from));
+    let found = discover_midea(&mut t, Duration::from_secs(2)).unwrap();
+    assert_eq!(found.len(), 1);
+}
+
+/// A socket that replays datagrams from given senders, or fails every call.
+struct FakeSock {
+    from: Vec<SocketAddr>,
+    calls: Cell<usize>,
+    fail: bool,
+}
+
+impl Sock for FakeSock {
+    fn recv_within(&self, buf: &mut [u8], wait: Duration) -> std::io::Result<(usize, SocketAddr)> {
+        let n = self.calls.get();
+        self.calls.set(n + 1);
+        if self.fail {
+            // An immediate, non-timeout error (e.g. ECONNREFUSED from an ICMP reply).
+            return Err(std::io::ErrorKind::ConnectionRefused.into());
+        }
+        match self.from.get(n) {
+            Some(a) => {
+                buf[0] = 0x42;
+                Ok((1, *a))
+            }
+            None => {
+                std::thread::sleep(wait);
+                Err(std::io::ErrorKind::WouldBlock.into())
+            }
+        }
+    }
+}
+
+fn lan() -> Target {
+    Target {
+        index: 7,
+        src: Ipv4Addr::new(192, 168, 1, 10),
+        prefix_len: 24,
+        broadcast: Some(Ipv4Addr::new(192, 168, 1, 255)),
+    }
+}
+
+#[test]
+fn replies_from_outside_the_receiving_subnet_are_dropped() {
+    let outside: SocketAddr = "203.0.113.5:6445".parse().unwrap();
+    let inside: SocketAddr = "192.168.1.77:6445".parse().unwrap();
+    let socks = [(
+        FakeSock {
+            from: vec![outside, inside],
+            calls: Cell::new(0),
+            fail: false,
+        },
+        lan(),
+    )];
+    let deadline = Instant::now() + Duration::from_millis(300);
+    let (_, from) = poll_socks(&socks, deadline).unwrap();
+    assert_eq!(from, inside);
+    assert!(poll_socks(&socks, deadline).is_none());
+}
+
+#[test]
+fn a_failing_socket_does_not_busy_loop() {
+    let socks = [(
+        FakeSock {
+            from: vec![],
+            calls: Cell::new(0),
+            fail: true,
+        },
+        lan(),
+    )];
+    let start = Instant::now();
+    assert!(poll_socks(&socks, start + Duration::from_millis(300)).is_none());
+    assert!(
+        start.elapsed() >= Duration::from_millis(250),
+        "returned early"
+    );
+    let calls = socks[0].0.calls.get();
+    assert!(calls <= 10, "{calls} calls in 300 ms: spinning");
 }

@@ -7,6 +7,7 @@
 use crate::model::ErrorInfo;
 use crate::net::Iface;
 use serde::Serialize;
+use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
@@ -21,7 +22,7 @@ pub const DISCOVERY_MSG: [u8; 72] = [
 pub const PORTS: [u16; 2] = [6445, 20086];
 /// Scan window, and the hard cap: `discover_midea` never waits longer whatever it is asked.
 pub const WINDOW: Duration = Duration::from_secs(3);
-/// Replies read per scan at most (a hostile flood cannot keep the loop busy).
+/// Valid replies read per scan at most (junk only costs time, bounded by the window).
 pub const MAX_DATAGRAMS: usize = 256;
 /// Detail tokens discovery emits besides the `net` hint tokens; each has an
 /// `error.detail.<token>` locale key.
@@ -120,6 +121,7 @@ pub fn parse_reply(data: &[u8], from: SocketAddr) -> Option<MideaFound> {
 pub struct Target {
     pub index: u32,
     pub src: Ipv4Addr,
+    pub prefix_len: u8,
     pub broadcast: Option<Ipv4Addr>,
 }
 
@@ -139,6 +141,7 @@ pub fn targets(ifaces: &[Iface]) -> Vec<Target> {
         let t = Target {
             index: i.index,
             src,
+            prefix_len: i.prefix_len,
             broadcast,
         };
         if !out.contains(&t) {
@@ -160,8 +163,8 @@ pub trait Transport {
 const COPIES: usize = 3;
 
 /// Broadcasts the discovery datagram, then collects replies until `window` (capped at
-/// [`WINDOW`]) ends or [`MAX_DATAGRAMS`] arrived. Units are deduped by device id (first reply
-/// wins) and kept only when they are air conditioners (or of unknown type). Err only when no
+/// [`WINDOW`]) ends or [`MAX_DATAGRAMS`] valid replies arrived. Units are deduped by device id
+/// and host (first reply wins) and kept only when they are air conditioners (or of unknown type). Err only when no
 /// datagram could be sent at all (no interface, Local Network access denied, VPN block).
 pub fn discover_midea(
     t: &mut dyn Transport,
@@ -185,15 +188,22 @@ pub fn discover_midea(
         });
     }
     let mut found: Vec<MideaFound> = vec![];
-    for _ in 0..MAX_DATAGRAMS {
+    // Junk and our own echoed broadcast do not count: the window bounds them.
+    let mut replies = 0;
+    while replies < MAX_DATAGRAMS {
         let Some((data, from)) = t.recv(deadline) else {
             break;
         };
         let Some(d) = parse_reply(&data, from) else {
             continue;
         };
+        replies += 1;
         let is_ac = d.device_type.is_none_or(|ty| ty == AC_TYPE);
-        if is_ac && !found.iter().any(|f| f.device_id == d.device_id) {
+        // Keyed by id and host: a spoofed reply reusing a real id cannot hide the real unit.
+        let seen = found
+            .iter()
+            .any(|f| f.device_id == d.device_id && f.host == d.host);
+        if is_ac && !seen {
             found.push(d);
             if found.len() == MAX_DEVICES {
                 break;
@@ -212,10 +222,68 @@ fn no_local_network() -> ErrorInfo {
 
 // ---------- real transport ----------
 
+/// One receive with a bounded wait (a UDP socket in the app, a fake in tests).
+pub trait Sock {
+    fn recv_within(&self, buf: &mut [u8], wait: Duration) -> std::io::Result<(usize, SocketAddr)>;
+}
+
+impl Sock for std::net::UdpSocket {
+    fn recv_within(&self, buf: &mut [u8], wait: Duration) -> std::io::Result<(usize, SocketAddr)> {
+        self.set_read_timeout(Some(wait))?;
+        self.recv_from(buf)
+    }
+}
+
+/// Whether `from` is in the target's IPv4 subnet. A /31 or /32 interface says nothing about
+/// its neighbours, so it accepts any IPv4 sender.
+pub fn in_subnet(t: &Target, from: IpAddr) -> bool {
+    let IpAddr::V4(f) = from else { return false };
+    if t.prefix_len >= 31 {
+        return true;
+    }
+    let mask = u32::MAX << (32 - u32::from(t.prefix_len));
+    u32::from(f) & mask == u32::from(t.src) & mask
+}
+
+/// Read slice per socket and turn.
+const SLICE: Duration = Duration::from_millis(50);
+
+// ponytail: polls the sockets in turn with a short read timeout; fine for the few physical
+// interfaces a Mac has. Switch to a poller if that ever grows.
+/// The next datagram from any socket, or `None` at `deadline`.
+pub fn poll_socks<S: Sock>(
+    socks: &[(S, Target)],
+    deadline: Instant,
+) -> Option<(Vec<u8>, SocketAddr)> {
+    let mut buf = vec![0u8; MAX_REPLY_LEN + 1];
+    loop {
+        for (s, t) in socks {
+            let left = deadline.checked_duration_since(Instant::now())?;
+            if left.is_zero() {
+                return None;
+            }
+            let wait = left.min(SLICE);
+            match s.recv_within(&mut buf, wait) {
+                // A unit on the LAN answers from the receiving interface's subnet; anything else
+                // is not a reply to us (or a spoof from further away).
+                Ok((n, from)) if in_subnet(t, from.ip()) => return Some((buf[..n].to_vec(), from)),
+                Ok(_) => {}
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+                // An immediate error (e.g. ECONNREFUSED from an ICMP reply): wait out the slice
+                // instead of spinning on it.
+                Err(_) => std::thread::sleep(wait),
+            }
+        }
+        if socks.is_empty() {
+            return None;
+        }
+    }
+}
+
 /// One UDP socket per target, bound to the interface address and pinned to the interface with
 /// `IP_BOUND_IF`, so a VPN route that also covers the home subnet cannot take the broadcast.
 pub struct UdpTransport {
-    socks: Vec<(std::net::UdpSocket, Option<Ipv4Addr>)>,
+    socks: Vec<(std::net::UdpSocket, Target)>,
     /// Why no socket could be opened (reported by `broadcast`).
     open_err: Option<std::io::Error>,
 }
@@ -237,7 +305,7 @@ impl UdpTransport {
         let mut open_err = None;
         for t in targets {
             match udp_socket(t) {
-                Ok(s) => socks.push((s, t.broadcast)),
+                Ok(s) => socks.push((s, t.clone())),
                 Err(e) => open_err = Some(e),
             }
         }
@@ -249,8 +317,8 @@ impl Transport for UdpTransport {
     fn broadcast(&mut self, msg: &[u8], port: u16) -> std::io::Result<()> {
         let mut last = self.open_err.take();
         let mut ok = false;
-        for (s, directed) in &self.socks {
-            for dst in directed.iter().chain([&Ipv4Addr::BROADCAST]) {
+        for (s, t) in &self.socks {
+            for dst in t.broadcast.iter().chain([&Ipv4Addr::BROADCAST]) {
                 match s.send_to(msg, (*dst, port)) {
                     Ok(_) => ok = true,
                     Err(e) => last = Some(e),
@@ -264,26 +332,8 @@ impl Transport for UdpTransport {
         }
     }
 
-    // ponytail: polls the sockets in turn with a short read timeout; fine for the few physical
-    // interfaces a Mac has. Switch to a poller if that ever grows.
     fn recv(&mut self, deadline: Instant) -> Option<(Vec<u8>, SocketAddr)> {
-        const SLICE: Duration = Duration::from_millis(50);
-        let mut buf = vec![0u8; MAX_REPLY_LEN + 1];
-        loop {
-            for (s, _) in &self.socks {
-                let left = deadline.checked_duration_since(Instant::now())?;
-                if left.is_zero() {
-                    return None;
-                }
-                let _ = s.set_read_timeout(Some(left.min(SLICE)));
-                if let Ok((n, from)) = s.recv_from(&mut buf) {
-                    return Some((buf[..n].to_vec(), from));
-                }
-            }
-            if self.socks.is_empty() {
-                return None;
-            }
-        }
+        poll_socks(&self.socks, deadline)
     }
 }
 
