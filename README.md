@@ -31,7 +31,8 @@ More states (errors, loading, pseudo-locale, empty state, the welcome screens) a
 No Terminal needed.
 
 1. Download `ac-bar-<version>-macos-universal.dmg` from the
-   [latest release](https://github.com/ndelanhese/ac-bar/releases/latest) (one file for Apple
+   [Releases page](https://github.com/ndelanhese/ac-bar/releases) (the newest entry at the top;
+   0.x versions are marked *Pre-release*; one file for Apple
    silicon and Intel Macs, macOS 13 or later).
 2. Open the `.dmg` and drag **ac-bar** onto the **Applications** folder next to it. Then eject
    the disk image. (Always run it from Applications: "Start at login" does not work from the
@@ -65,9 +66,12 @@ snowflake in the menu bar (ac-bar has no Dock icon) and walks you through:
    Keychain items (where your secrets are kept): choose **Always Allow**.
 2. **Start at login**: one click to open ac-bar whenever you log in, or **Not now**. You can
    change it later in Settings; macOS also lists it in *System Settings > General > Login
-   Items*.
+   Items & Extensions* (called *Login Items* on macOS 13 and 14).
 3. **Local network access**: ac-bar talks to a Midea unit directly on your home network, so
-   macOS asks for permission: choose **Allow**. Only infrared (Tuya) units? Skip it.
+   macOS asks for permission: choose **Allow**. (**Ask for access** sends one small discovery
+   message to the network, never to your AC, so macOS shows its question; the alert takes the
+   focus, so click the snowflake in the menu bar afterwards to come back.) Only infrared (Tuya)
+   units? Skip it.
 4. **Add your air conditioners**: opens the setup screen ([First-run setup](#first-run-setup)).
 
 You can skip at any step and run it again from Settings > **Run welcome again**.
@@ -75,14 +79,15 @@ You can skip at any step and run it again from Settings > **Run welcome again**.
 **Uninstall.**
 
 1. In ac-bar, open Settings and turn off **Start at login** (or remove ac-bar in *System
-   Settings > General > Login Items*), then choose **Quit** from the menu bar icon's
+   Settings > General > Login Items & Extensions*), then choose **Quit** from the menu bar icon's
    right-click menu.
 2. Drag `/Applications/ac-bar.app` to the Trash.
 3. Delete the settings folder `~/.config/ac-bar/` (`config.toml`, `state.json`, `prefs.json`).
 4. In *Keychain Access*, search for `ac-bar` and delete its items (`midea_token`,
    `midea_key`, `tuya_access_id`, `tuya_secret`), or in Terminal:
    `for a in midea_token midea_key tuya_access_id tuya_secret; do security delete-generic-password -s ac-bar -a "$a"; done`
-5. Optional: remove ac-bar from *System Settings > Privacy & Security > Local Network*.
+5. Optional: in *System Settings > Privacy & Security > Local Network*, turn ac-bar off (it may
+   stay listed after the app is deleted; macOS 27.2 and later also have a remove (-) button).
 
 ## Features
 
@@ -475,12 +480,12 @@ blaster, these checks are the most useful feedback (open an issue with the resul
    Portuguese.
 9. **Local Network permission:** on first Midea use from the `.app`, macOS asks for Local
    Network access; after allowing it, Midea control works from the bundle. The welcome
-   screen's **Ask for access** should bring up the same prompt (with a Midea unit configured it
-   also reports whether the unit answered).
+   screen's **Ask for access** should bring up the same prompt (it sends one mDNS question to
+   224.0.0.251, never to the unit; whether the unit answers is shown by the normal refresh).
 10. **Download and first launch:** download the `.dmg` from Releases in a browser, drag to
     Applications, open it, follow [Install](#install); the welcome screens open by themselves.
 11. **Start at login:** enable it in the welcome or Settings, log out and in: ac-bar starts.
-    Turn it off in *System Settings > General > Login Items*, reopen Settings in ac-bar: the
+    Turn it off in *System Settings > General > Login Items & Extensions*, reopen Settings in ac-bar: the
     switch shows off.
 
 ## Project layout

@@ -105,9 +105,13 @@ a workflow lint on `macos-latest`.
   `config.toml` and never with secrets: `0600`, atomic write, a corrupt file is moved to
   `prefs.json.corrupt`. An unreadable file counts as done (never trap the user in the welcome).
   `--demo` keeps it in memory. The step logic is pure (`onboardingReduce` in `ui/logic.js`).
-- **Local network probe.** `net::local_network_probe` does one harmless local operation per user
-  click (TCP to the Midea unit, else a connected UDP socket, which sends nothing) so macOS shows
-  its Local Network alert (Apple TN3179). Never loop or retry on a timer; `--demo` never probes.
+- **Local network probe.** `net::local_network_probe` sends one small mDNS question to
+  224.0.0.251:5353 out of a physical IPv4 interface (`IP_MULTICAST_IF`; the first send that goes
+  out ends it) per user click, so macOS shows its Local
+  Network alert (Apple TN3179: sending a UDP multicast is a local network operation). It must
+  **never** connect to a device (the Midea unit accepts one connection), reads no reply, and its
+  result (`asked`) never claims an AC is reachable. Never loop or retry on a timer; `--demo`
+  never probes.
 - **Release pipeline.** `release.yml` uses no secrets: the build job has a read-only token and
   runs all project code; only the publish job (no project code) has `contents`/`id-token`/
   `attestations` write. Keep secrets out of any step that runs `cargo`.

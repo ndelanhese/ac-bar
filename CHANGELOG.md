@@ -27,7 +27,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   does, Start at login, a Local Network access request with VPN-aware hints, and a hand-off to
   setup. Skippable, and available again from Settings > Run welcome again.
 - Start at login through `SMAppService` (macOS 13+), with a Settings switch that always shows
-  the state from macOS, a link to Login Items when approval is needed, and typed errors.
+  the state from macOS, a link to Login Items & Extensions when approval is needed, and typed errors.
 - App icon, universal (Apple silicon + Intel) app bundle and `scripts/make-dmg.sh` for a
   drag-to-Applications disk image with a SHA-256 file.
 - Release workflow: tag `vX.Y.Z` to publish the ad-hoc signed DMG on GitHub Releases with a

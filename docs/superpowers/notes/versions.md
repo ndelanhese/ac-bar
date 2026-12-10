@@ -132,10 +132,21 @@ Sources: crate sources in `~/.cargo/registry` for the locked versions (reqwest 0
   random host part). "There's no general API that returns whether the current process has local
   network access." The system "may deny the operation immediately, before the user has
   responded to the alert" (add retry logic). macOS fails to show the alert for very short-lived
-  processes (FB16131937). Our probe: with a Midea host configured, TCP connect to host:6444
-  (2 s timeout, one retry after 1.5 s on `no_route`; connected or refused = reachable); else a
-  connected UDP socket to a random host address (port 9) in each up, non-tunnel IPv4 subnet
-  (/8../30, not 169.254/16), reported as `asked` because the answer is unknowable.
+  processes (FB16131937).
+  **Probe, revised in the fix wave (2026-12-10):** the review ruled that the probe must never
+  open a TCP connection to the Midea unit (it accepts one connection) and must actually send.
+  TN3179's "Local network operations" table lists "Sending a UDP multicast" as requiring local
+  network access, and states that "all multicast addresses (224.0.0.0/4, ff00::/8) ... are local
+  network addresses"; "The multicast entitlement isn't required on macOS". So one datagram to the
+  mDNS group 224.0.0.251:5353 is a documented local network operation and triggers the alert.
+  (TN3179 also says a UDP `connect()` alone triggers it "without generating any network
+  traffic", so the earlier connect-only variant was documented too; the send is kept per the
+  ruling.) Our probe: a 42-byte mDNS PTR question for `_ac-bar-probe._udp.local` (a service type
+  nobody advertises, so no device answers; no reply is read), sent with `IP_MULTICAST_IF` set to
+  a physical interface's IPv4 address (so a VPN cannot capture it) and TTL 1, stopping at the
+  first send that goes out. Result `asked` only; it never claims an AC is reachable. EPERM (what
+  a denied socket is expected to get; TN3179 does not name the errno) and EHOSTUNREACH map to
+  `no_route`. Not verified on a real first run (it would trigger the real alert on this Mac).
 - **Gatekeeper.** Apple Mac User Guide "Open a Mac app from an unknown developer" (mh40616):
   System Settings > Privacy & Security > Security > Open Anyway, confirm, login password;
   "available for about an hour after you try to open the app". The page does not state which
