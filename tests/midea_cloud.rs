@@ -202,7 +202,7 @@ fn fetch_request_checks_fields() {
     bad(json!({"password": ""}), "midea_cloud_password_missing");
     bad(
         json!({"password": "x".repeat(300)}),
-        "midea_cloud_password_missing",
+        "midea_cloud_password_too_long",
     );
     bad(json!({"host": "not-an-ip"}), "host_invalid");
     bad(json!({"device_id": "0"}), "device_id_invalid");
@@ -948,4 +948,187 @@ fn every_detail_token_has_locale_copy() {
     for t in DETAIL_TOKENS {
         assert!(en.get(format!("error.detail.{t}")).is_some(), "{t}");
     }
+}
+
+// ---------- Fix wave ----------
+
+/// The production policy minus `https_only` (wiremock speaks plain http).
+fn strict_http() -> reqwest::Client {
+    ac_bar::net::cloud_client_builder()
+        .https_only(false)
+        .no_proxy()
+        .build()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn redirects_are_never_followed_and_are_unavailable() {
+    for status in [302u16, 307, 308] {
+        let s = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/user/login/id/get"))
+            .respond_with(
+                ResponseTemplate::new(status)
+                    .insert_header("Location", format!("{}/elsewhere", s.uri())),
+            )
+            .expect(1)
+            .mount(&s)
+            .await;
+        Mock::given(path("/elsewhere"))
+            .respond_with(net_ok(json!({"loginId": "x"})))
+            .expect(0) // the login body (hashes, session) is never resent
+            .mount(&s)
+            .await;
+        let c = Cloud::with_client(&s.uri(), strict_http());
+        let e = fetch_keys(&c, Login::Default("US"), DEVICE, accept, LIMIT)
+            .await
+            .unwrap_err();
+        assert_eq!(e.err.code, ErrorCode::Remote, "{status}");
+        assert_eq!(
+            e.err.detail.as_deref(),
+            Some("midea_cloud_unavailable"),
+            "{status}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn production_cloud_client_refuses_plain_http() {
+    let s = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(net_ok(json!({"loginId": "x"})))
+        .expect(0)
+        .mount(&s)
+        .await;
+    let c = Cloud::with_client(
+        &s.uri(),
+        ac_bar::net::cloud_client_builder()
+            .no_proxy()
+            .build()
+            .unwrap(),
+    );
+    let e = fetch_keys(&c, Login::Default("US"), DEVICE, accept, LIMIT)
+        .await
+        .unwrap_err();
+    assert!(!e.lan);
+}
+
+#[tokio::test]
+async fn cloud_error_after_the_unit_rejected_the_first_pair_is_keys_rejected() {
+    let s = MockServer::start().await;
+    login_ok(&s).await;
+    token_ok(&s, false, "a1", "b2").await;
+    alias("/v1/iot/secure/getToken")
+        .and(BodyAt("/udpid", json!(udpid(DEVICE, true).unwrap())))
+        .respond_with(fail_body(3201))
+        .expect(1)
+        .mount(&s)
+        .await;
+    let reject = async |_: &Keys| {
+        Err(ErrorInfo {
+            code: ErrorCode::Auth,
+            detail: Some("handshake_failed".into()),
+        })
+    };
+    let e = fetch_keys(&cloud(&s), own(), DEVICE, reject, LIMIT)
+        .await
+        .unwrap_err();
+    assert_eq!(e.err.code, ErrorCode::Auth);
+    assert_eq!(e.err.detail.as_deref(), Some("midea_cloud_keys_rejected"));
+}
+
+#[test]
+fn demo_keys_are_bound_to_the_requested_unit() {
+    let r = req(json!({"id": 1, "host": "192.168.1.50", "device_id": " 2 "})).unwrap();
+    let (id, _) = midea_cloud::demo_keys(&r).unwrap();
+    assert_eq!(id, 2);
+    let bad = req(json!({"id": 1, "host": "192.168.1.50", "device_id": "x"})).unwrap();
+    assert!(midea_cloud::demo_keys(&bad).is_none());
+}
+
+#[test]
+fn passwords_must_be_ascii_and_fit() {
+    let check = |pw: &str| {
+        let mut v = base_req();
+        v["password"] = json!(pw);
+        req(v).unwrap().check().err().and_then(|e| e.detail)
+    };
+    // msmart-ng encodes the password as ASCII and raises on anything else.
+    assert_eq!(
+        check("senha-çã").as_deref(),
+        Some("midea_cloud_password_unsupported")
+    );
+    assert_eq!(
+        check("pässword").as_deref(),
+        Some("midea_cloud_password_unsupported")
+    );
+    assert_eq!(
+        check(&"x".repeat(257)).as_deref(),
+        Some("midea_cloud_password_too_long")
+    );
+    assert_eq!(check(&"x".repeat(256)), None);
+    assert_eq!(check("p@ss word!~").as_deref(), None);
+}
+
+// ---------- CloudFlow: the host's fetch bookkeeping (pure) ----------
+
+fn ok_done() -> Result<(u64, Keys), midea_cloud::FetchError> {
+    Ok((42, keys()))
+}
+
+#[test]
+fn flow_one_fetch_at_a_time_and_a_new_fetch_clears_waiting_keys() {
+    let now = Instant::now();
+    let mut f = midea_cloud::CloudFlow::default();
+    assert!(f.start(1));
+    assert!(!f.start(2), "busy");
+    let (reply, gen) = f.done(1, ok_done(), now).unwrap();
+    assert_eq!(reply, json!({"id": 1, "ok": true}));
+    assert!(gen.is_some());
+    assert!(f.pending().get(42, now).is_some());
+    assert!(f.start(3));
+    assert!(f.pending().get(42, now).is_none(), "a new fetch clears");
+}
+
+#[test]
+fn flow_drops_stale_results_after_close_or_reload() {
+    let now = Instant::now();
+    let mut f = midea_cloud::CloudFlow::default();
+    assert!(f.start(1));
+    f.forget(); // setup closed / page reloaded while fetching
+    assert!(f.done(1, ok_done(), now).is_none(), "disowned reply");
+    assert!(f.pending().get(42, now).is_none());
+    assert!(f.start(2), "no longer busy");
+    assert!(f.done(9, ok_done(), now).is_none(), "other id");
+    assert!(f.pending().get(42, now).is_none());
+}
+
+#[test]
+fn flow_errors_reply_without_keys_and_saved_or_timer_clear() {
+    let now = Instant::now();
+    let mut f = midea_cloud::CloudFlow::default();
+    f.start(1);
+    let e = midea_cloud::FetchError {
+        lan: false,
+        err: ErrorInfo {
+            code: ErrorCode::Remote,
+            detail: Some("midea_cloud_unavailable".into()),
+        },
+    };
+    let (reply, gen) = f.done(1, Err(e), now).unwrap();
+    assert_eq!(reply["err"]["detail"], json!("midea_cloud_unavailable"));
+    assert!(gen.is_none());
+    f.start(2);
+    let (_, gen) = f.done(2, ok_done(), now).unwrap();
+    f.saved();
+    assert!(
+        f.pending().get(42, now).is_none(),
+        "cleared after a successful save"
+    );
+    f.start(3);
+    let (_, g3) = f.done(3, ok_done(), now).unwrap();
+    f.expire(gen.unwrap());
+    assert!(f.pending().get(42, now).is_some(), "old timer");
+    f.expire(g3.unwrap());
+    assert!(f.pending().get(42, now).is_none());
 }

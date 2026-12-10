@@ -127,7 +127,26 @@ fn setup_needed(detail: &str) -> ErrorInfo {
     }
 }
 
+/// The per-AC I/O lock of one configured AC, for work outside `Service` that talks to the unit
+/// (the "Get token and key" handshake check): it then never overlaps the AC's own get/send.
+pub struct AcLock(Arc<Shared>);
+
+impl AcLock {
+    pub async fn lock(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.0.send_lock.lock().await
+    }
+}
+
 impl Service {
+    /// The lock of the configured Midea AC with this device id, if any (a unit not saved yet
+    /// has no slot, and nothing else talks to it).
+    pub fn midea_lock(&self, device_id: u64) -> Option<AcLock> {
+        self.entries
+            .iter()
+            .find(|e| matches!(e.cfg.kind, Kind::Midea { device_id: d, .. } if d == device_id))
+            .map(|e| AcLock(e.shared.clone()))
+    }
+
     pub fn new(cfg: Config, drivers: HashMap<String, Driver>) -> Self {
         let backends = drivers
             .into_iter()

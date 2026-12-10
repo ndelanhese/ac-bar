@@ -91,6 +91,9 @@ const BAD_REPLY: &str = "midea_cloud_bad_reply";
 const KEYS_REJECTED: &str = "midea_cloud_keys_rejected";
 const ACCOUNT_MISSING: &str = "midea_cloud_account_missing";
 const PASSWORD_MISSING: &str = "midea_cloud_password_missing";
+/// msmart-ng encodes passwords as ASCII (and raises on anything else): not sent.
+const PASSWORD_UNSUPPORTED: &str = "midea_cloud_password_unsupported";
+const PASSWORD_TOO_LONG: &str = "midea_cloud_password_too_long";
 /// The public default account was refused (Midea may have changed or locked it).
 const DEFAULT_REFUSED: &str = "midea_cloud_default_refused";
 const REGION_INVALID: &str = "midea_cloud_region_invalid";
@@ -109,6 +112,8 @@ pub const DETAIL_TOKENS: &[&str] = &[
     KEYS_REJECTED,
     ACCOUNT_MISSING,
     PASSWORD_MISSING,
+    PASSWORD_UNSUPPORTED,
+    PASSWORD_TOO_LONG,
     DEFAULT_REFUSED,
     REGION_INVALID,
     EXPIRED,
@@ -125,11 +130,12 @@ fn bad_reply() -> ErrorInfo {
     err(ErrorCode::Remote, BAD_REPLY)
 }
 
-/// Cloud error codes (both clouds share the user center). Sources: msmart-ng PR #288 (3004,
-/// 3102, 3201 on SmartHome); midea-beautiful-air and midea-local `exceptions.py` (3101, 3106,
-/// 3144, 3301, 7610, 9999, 65027). 3102 is also what an account on another Midea server
-/// (region) gets: no separate signal exists, so one message covers both. Unknown codes are a
-/// generic cloud error.
+/// Mapped cloud error codes. Sources: msmart-ng PR #288 (3102, 3201 on SmartHome);
+/// midea-beautiful-air and midea-local `exceptions.py` (3101, 7610, 9999, 65027). 3102 is also
+/// what an account on another Midea server (region) gets: no separate signal exists, so one
+/// message covers both. Every other code (3004, session or app-key errors, ...) is the generic
+/// `midea_cloud_error`: one attempt per fetch, so there is nothing to recover by telling them
+/// apart.
 pub fn error_for_code(code: i64) -> ErrorInfo {
     match code {
         3101 => err(ErrorCode::Auth, WRONG_PASSWORD),
@@ -164,8 +170,8 @@ pub fn nethome_sign(path: &str, fields: &BTreeMap<&str, String>) -> String {
     hex_sha256(format!("{path}{}{NETHOME_APP_KEY}", query.join("&")).as_bytes())
 }
 
-/// sha256(login_id + sha256hex(password) + app_key). msmart-ng encodes the password as ASCII
-/// (and fails on anything else); here it is UTF-8, the same bytes for ASCII.
+/// sha256(login_id + sha256hex(password) + app_key). msmart-ng encodes the password as ASCII;
+/// `FetchRequest::check` refuses anything else, so these are the same bytes.
 fn login_hash(login_id: &str, password: &str, app_key: &str) -> String {
     let inner = Zeroizing::new(hex_sha256(password.as_bytes()));
     let msg = Zeroizing::new(format!("{login_id}{}{app_key}", *inner));
@@ -380,8 +386,11 @@ impl FetchRequest {
                 {
                     return Err(invalid(ACCOUNT_MISSING));
                 }
+                if !pw.is_ascii() {
+                    return Err(invalid(PASSWORD_UNSUPPORTED));
+                }
                 if pw.len() > MAX_PASSWORD_LEN {
-                    return Err(invalid(PASSWORD_MISSING));
+                    return Err(invalid(PASSWORD_TOO_LONG));
                 }
                 Login::Own {
                     account,
@@ -450,7 +459,7 @@ impl Default for Cloud {
         Cloud {
             base_url: BASE_URL.into(),
             nethome_url: NETHOME_BASE_URL.into(),
-            http: Arc::new(net::http_client),
+            http: Arc::new(net::cloud_http_client),
         }
     }
 }
@@ -753,11 +762,14 @@ pub async fn fetch_keys(
         let session = cloud.login(login).await.map_err(cloud_err)?;
         let mut rejected = false;
         for udp in [little, big] {
-            let Some(keys) = cloud
-                .get_token(&session, &udp, device_id)
-                .await
-                .map_err(cloud_err)?
-            else {
+            let listed = match cloud.get_token(&session, &udp, device_id).await {
+                Ok(k) => k,
+                // The unit already refused a pair: that is the real reason, not the cloud's
+                // answer for the other byte order.
+                Err(_) if rejected => break,
+                Err(e) => return Err(cloud_err(e)),
+            };
+            let Some(keys) = listed else {
                 continue;
             };
             match verify(&keys).await {
@@ -840,5 +852,77 @@ impl Pending {
 
     pub fn is_set(&self) -> bool {
         self.slot.is_some()
+    }
+}
+
+/// `--demo`: zero keys bound to the unit the request names (so Save with any demo unit reaches
+/// the host's `demo_mode` answer, never `midea_cloud_expired`). Never the network.
+pub fn demo_keys(r: &FetchRequest) -> Option<(u64, Keys)> {
+    let id = r.device_id.trim().parse::<u64>().ok()?;
+    Some((id, Keys::new(&"0".repeat(128), &"0".repeat(64))?))
+}
+
+/// The host's "Get token and key" bookkeeping, kept pure so it can be tested: one fetch at a
+/// time, the reply of a disowned fetch dropped, and the pending slot cleared on a new fetch,
+/// setup close / page reload (`forget`), a successful save (`saved`) and its expiry timer.
+#[derive(Default, Debug)]
+pub struct CloudFlow {
+    fetching: bool,
+    req: Option<u32>,
+    pending: Pending,
+}
+
+impl CloudFlow {
+    /// `false` when a fetch is already running (reply `scan_busy`). Otherwise whatever was
+    /// waiting is cleared and `id` becomes the fetch whose reply is wanted.
+    pub fn start(&mut self, id: u32) -> bool {
+        if self.fetching {
+            return false;
+        }
+        self.pending.clear();
+        self.fetching = true;
+        self.req = Some(id);
+        true
+    }
+
+    /// The reply for the UI and, on success, the generation for the expiry timer. `None`: the
+    /// fetch was disowned (setup closed or reloaded) or is not the one wanted; say nothing.
+    pub fn done(
+        &mut self,
+        id: u32,
+        res: Result<(u64, Keys), FetchError>,
+        now: Instant,
+    ) -> Option<(Value, Option<u64>)> {
+        self.fetching = false;
+        if self.req.take() != Some(id) {
+            return None;
+        }
+        Some(match res {
+            Ok((device_id, keys)) => {
+                let gen = self.pending.put(device_id, keys, now);
+                (reply(id, &Ok(())), Some(gen))
+            }
+            Err(e) => (reply(id, &Err(e)), None),
+        })
+    }
+
+    /// Setup closed or the page reloaded: drop the keys and disown a fetch still running.
+    pub fn forget(&mut self) {
+        self.pending.clear();
+        self.req = None;
+    }
+
+    /// A save succeeded (the keys are in the Keychain now).
+    pub fn saved(&mut self) {
+        self.pending.clear();
+    }
+
+    /// The expiry timer armed by `done`.
+    pub fn expire(&mut self, gen: u64) {
+        self.pending.expire(gen);
+    }
+
+    pub fn pending(&self) -> &Pending {
+        &self.pending
     }
 }

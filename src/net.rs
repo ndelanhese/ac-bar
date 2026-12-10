@@ -56,6 +56,19 @@ pub fn client_builder() -> reqwest::ClientBuilder {
         .connect_timeout(CONNECT_TIMEOUT_HTTP)
 }
 
+/// For clouds that receive login hashes and session ids (Midea): never follows a redirect (a
+/// 307/308 would resend the body, and headers like `accessToken` would go to another host) and
+/// refuses plain http. Same trust store, proxy and timeouts as [`client_builder`].
+pub fn cloud_client_builder() -> reqwest::ClientBuilder {
+    client_builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .https_only(true)
+}
+
+pub fn cloud_http_client() -> reqwest::Result<reqwest::Client> {
+    cloud_client_builder().build()
+}
+
 pub fn http_client() -> reqwest::Result<reqwest::Client> {
     client_builder().build()
 }
