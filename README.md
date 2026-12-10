@@ -12,16 +12,76 @@ blaster** through the Tuya cloud, keeps every secret in the macOS Keychain, and 
 with a corporate VPN connected.
 
 > **Status: alpha.** Built and unit/integration tested; **not yet verified against real
-> Midea/Tuya hardware or with a real corporate VPN.** See [Limitations](#limitations) and the
-> [Verification checklist](#verification-checklist). Reports from real setups are welcome.
+> Midea/Tuya hardware or with a real corporate VPN.** The downloadable `.dmg` is **ad-hoc
+> signed and not notarized** by Apple (the project has no Apple Developer account), so the first
+> launch needs one extra approval (see [Install](#install)).
+> See [Limitations](#limitations) and the [Verification checklist](#verification-checklist).
+> Reports from real setups are welcome.
 
 | Light | Dark |
 |---|---|
 | ![Popover, light](docs/ui-screenshots/light-en-expanded.png) | ![Popover, dark](docs/ui-screenshots/dark-en-expanded.png) |
 | ![Setup screen, light](docs/ui-screenshots/setup-remotes-light.png) | ![Setup screen, dark, Portuguese](docs/ui-screenshots/setup-ptbr-dark.png) |
 
-More states (errors, loading, pseudo-locale, empty state) are in
+More states (errors, loading, pseudo-locale, empty state, the welcome screens) are in
 [`docs/ui-screenshots/`](docs/ui-screenshots/).
+
+## Install
+
+No Terminal needed.
+
+1. Download `ac-bar-<version>-macos-universal.dmg` from the
+   [latest release](https://github.com/ndelanhese/ac-bar/releases/latest) (one file for Apple
+   silicon and Intel Macs, macOS 13 or later).
+2. Open the `.dmg` and drag **ac-bar** onto the **Applications** folder next to it. Then eject
+   the disk image. (Always run it from Applications: "Start at login" does not work from the
+   disk image.)
+3. Open **ac-bar** from Applications (or Launchpad / Spotlight).
+
+**First open (builds are not notarized).** macOS blocks the first launch with a message that
+Apple could not verify the app.
+That is expected for a free, open-source app without a paid Apple Developer account. To allow
+it once:
+
+1. Click **Done** in that message (not *Move to Trash*).
+2. Open *Apple menu > System Settings > Privacy & Security*, scroll down to **Security**.
+3. Next to the message about ac-bar, click **Open Anyway** (the button is there for about an
+   hour after the blocked attempt), then confirm **Open Anyway** and enter your login password.
+
+These are the steps in Apple's guide
+[Open a Mac app from an unknown developer](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unidentified-developer-mh40616/mac)
+for current macOS (15 Sequoia and later; the right-click > *Open* shortcut no longer bypasses
+the check since macOS 15). Apple's page does not say which macOS versions it covers; the wording
+was checked in December 2026 and the flow was not yet tried on a real download. On macOS 13 and
+14, right-click the app in Applications, choose **Open**, then **Open** again. Only do this for
+a download you got from this repository's Releases page; you can check it first (see
+[Verify a download](docs/RELEASING.md#verify-a-download)).
+
+**The welcome screens.** On the very first launch the popover opens by itself under the
+snowflake in the menu bar (ac-bar has no Dock icon) and walks you through:
+
+1. **Welcome**: what the app does. macOS will later ask once whether ac-bar may use its
+   Keychain items (where your secrets are kept): choose **Always Allow**.
+2. **Start at login**: one click to open ac-bar whenever you log in, or **Not now**. You can
+   change it later in Settings; macOS also lists it in *System Settings > General > Login
+   Items*.
+3. **Local network access**: ac-bar talks to a Midea unit directly on your home network, so
+   macOS asks for permission: choose **Allow**. Only infrared (Tuya) units? Skip it.
+4. **Add your air conditioners**: opens the setup screen ([First-run setup](#first-run-setup)).
+
+You can skip at any step and run it again from Settings > **Run welcome again**.
+
+**Uninstall.**
+
+1. In ac-bar, open Settings and turn off **Start at login** (or remove ac-bar in *System
+   Settings > General > Login Items*), then choose **Quit** from the menu bar icon's
+   right-click menu.
+2. Drag `/Applications/ac-bar.app` to the Trash.
+3. Delete the settings folder `~/.config/ac-bar/` (`config.toml`, `state.json`, `prefs.json`).
+4. In *Keychain Access*, search for `ac-bar` and delete its items (`midea_token`,
+   `midea_key`, `tuya_access_id`, `tuya_secret`), or in Terminal:
+   `for a in midea_token midea_key tuya_access_id tuya_secret; do security delete-generic-password -s ac-bar -a "$a"; done`
+5. Optional: remove ac-bar from *System Settings > Privacy & Security > Local Network*.
 
 ## Features
 
@@ -50,9 +110,7 @@ More states (errors, loading, pseudo-locale, empty state) are in
   the Smart Life app, a free account on the
   [Tuya Developer Platform](https://platform.tuya.com), and internet access.
 
-## Build and run
-
-There are no prebuilt binaries yet: build from source.
+## Build from source
 
 ```sh
 git clone https://github.com/ndelanhese/ac-bar.git && cd ac-bar
@@ -71,8 +129,8 @@ n milliseconds.
 
 ## First-run setup
 
-On first launch the popover says there are no air conditioners yet. Click **Set up** (or the
-settings button in the header). The setup screen has three sections: Midea, Tuya infrared
+After the welcome screens (or, with no ACs configured, from the popover's **Set up** button or
+the settings button in the header) you get the setup screen. The setup screen has three sections: Midea, Tuya infrared
 remotes and Rooms. You can fill only the sections you need. Collect the values below first.
 
 Where things are stored: the Midea token and key and the Tuya Access ID and Access Secret go
@@ -227,18 +285,22 @@ remote_id = "remote1"
 The app picks the locale from the macOS language order (full tag first, then the language
 prefix, then English).
 
-## App bundle
+## App bundle and disk image
 
 ```sh
-scripts/bundle.sh
+scripts/bundle.sh                                    # target/bundle/ac-bar.app, host arch
 open target/bundle/ac-bar.app
+TARGETS=aarch64-apple-darwin scripts/make-dmg.sh     # target/dmg/ac-bar-<v>-macos-arm64.dmg
+scripts/make-dmg.sh                                  # universal (needs both Rust targets)
 ```
 
-This builds a release binary and writes `target/bundle/ac-bar.app`: `LSUIElement` (menu bar
-only, no Dock icon), version from `Cargo.toml`, a Local Network usage description in English
-and Portuguese, and an **ad-hoc** code signature (`codesign -s -`). Copy it to
-`/Applications` if you like. To start it at login, add it in *System Settings > General >
-Login Items*.
+`bundle.sh` builds a release binary and writes `target/bundle/ac-bar.app`: `LSUIElement` (menu
+bar only, no Dock icon), the app icon, version from `Cargo.toml`, a Local Network usage
+description in English and Portuguese, and an **ad-hoc** code signature (`codesign -s -`).
+`make-dmg.sh` builds it for both architectures (`lipo`), then a drag-to-Applications disk
+image and its `.sha256`. Releases are cut by tagging; see [docs/RELEASING.md](docs/RELEASING.md)
+(also how to verify a download). "Start at login" works once the app is in
+`/Applications` (or `~/Applications`); from `cargo run` it reports that it needs the app bundle.
 
 **Keychain caveat:** an ad-hoc signature changes with every build. After a rebuild macOS may
 ask again whether ac-bar can use its Keychain items. Click **Always Allow**. (If you click
@@ -370,12 +432,15 @@ flowchart LR
 - **Settings** (Midea IP and device ID, Tuya region, hub and remote IDs, room names) live in
   `~/.config/ac-bar/config.toml`, written with `0600` permissions.
 - **Last IR state** (what was sent to each Tuya remote, and when) lives in
-  `~/.config/ac-bar/state.json`.
+  `~/.config/ac-bar/state.json`; **"welcome finished"** in `~/.config/ac-bar/prefs.json`
+  (both `0600`, no secrets).
+- **Start at login** uses Apple's `SMAppService` (the app registers itself; no launch agent
+  file is written). Its state is always read from macOS, never cached.
 - **Network:** Midea traffic stays on your LAN. Tuya traffic goes over HTTPS to the data center
   you chose, verified against the macOS trust store. Nothing else is contacted; there is no
   telemetry.
 - `ac-bar diagnose` reads only `config.toml` (no Keychain access) and prints no secrets.
-- To remove everything: delete `~/.config/ac-bar/` and the `ac-bar` items in *Keychain Access*.
+- To remove everything: see [Uninstall](#install).
 
 Found a vulnerability? See [SECURITY.md](SECURITY.md).
 
@@ -408,7 +473,14 @@ blaster, these checks are the most useful feedback (open an issue with the resul
    Region*), restart the app: the popover, setup screen and the Local Network prompt are in
    Portuguese.
 9. **Local Network permission:** on first Midea use from the `.app`, macOS asks for Local
-   Network access; after allowing it, Midea control works from the bundle.
+   Network access; after allowing it, Midea control works from the bundle. The welcome
+   screen's **Ask for access** should bring up the same prompt (with a Midea unit configured it
+   also reports whether the unit answered).
+10. **Download and first launch:** download the `.dmg` from Releases in a browser, drag to
+    Applications, open it, follow [Install](#install); the welcome screens open by themselves.
+11. **Start at login:** enable it in the welcome or Settings, log out and in: ac-bar starts.
+    Turn it off in *System Settings > General > Login Items*, reopen Settings in ac-bar: the
+    switch shows off.
 
 ## Project layout
 
