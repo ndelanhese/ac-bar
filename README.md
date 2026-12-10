@@ -235,6 +235,7 @@ each **Save** or **Load remotes** may ask once per Keychain item it needs.)
 | Tuya "credentials were rejected" | Wrong Access ID/Secret, or the project lost API authorization | Copy both again from the project's Overview; check the API services in step 2.3. |
 | Load remotes returns nothing or an error, and the credentials are right | **Region mismatch**: the project data center or the region chosen in setup differs from the Smart Life account's | Choose the account's data center in the setup screen; in the Tuya project, link the app account in that same data center. |
 | Load remotes finds no remotes | The AC remotes were not added under the blaster in Smart Life, or the hub ID is wrong | Add the remotes in Smart Life first; copy the blaster's Device ID again. |
+| Tuya error with "your Mac's date and time look wrong" | The Mac's clock is off, so the Tuya cloud rejects the request time (Tuya error 1013) | Turn on *System Settings > General > Date & Time > Set time and date automatically*. |
 | Tuya commands fail but the app was working | Internet down, or the Tuya trial/API subscription expired | Check the connection; renew the free IoT Core trial in the Tuya console. |
 | "The settings file could not be read" | `config.toml` was edited by hand and is invalid | Fix it, or save from the setup screen (it replaces the file). |
 
@@ -251,7 +252,8 @@ different ways, and the app handles each one:
   disconnecting the VPN needs no restart.
 - **Tuya (cloud).** HTTPS uses the macOS trust store (a company root CA installed in the Keychain
   is trusted, so TLS inspection works if IT installed its certificate) and the system HTTP/HTTPS
-  proxy from *System Settings > Network > Proxies* (or `HTTPS_PROXY`).
+  proxy from *System Settings > Network > Proxies* (or `HTTPS_PROXY`). The proxy settings are
+  read again for every request, so toggling the VPN or waking from sleep needs no restart.
 - **Clear errors.** When something fails, the popover adds a hint (LAN wording for Midea, cloud
   wording for Tuya) under the error saying what most likely happened and what to do.
 

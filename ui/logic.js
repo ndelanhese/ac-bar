@@ -109,7 +109,8 @@
   }
 
   // Network failure tokens (Rust `net::HINT_TOKENS`): shown as a VPN-aware hint under the error.
-  const HINT_TOKENS = ['no_route', 'connect_timeout', 'connection_refused', 'tls_untrusted', 'proxy_blocked', 'dns_failed'];
+  // Checked against Rust by tests/i18n.rs (ui_hint_token_lists_match_rust).
+  const HINT_TOKENS = ['no_route', 'connect_timeout', 'connection_refused', 'tls_untrusted', 'proxy_blocked', 'dns_failed', 'clock_skew'];
   // Tokens both drivers emit (Rust `net::PER_KIND_HINT_TOKENS`): LAN or cloud copy by AC kind.
   const PER_KIND_HINT_TOKENS = ['no_route', 'connect_timeout', 'connection_refused'];
   const HINT_SIDE = { midea: 'lan', tuya_ir: 'cloud' };

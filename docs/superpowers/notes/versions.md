@@ -94,3 +94,13 @@ Sources: crate sources in `~/.cargo/registry` for the locked versions (reqwest 0
   gets; "No route to host" (EHOSTUNREACH) is commonly reported but unconfirmed, so it folds into
   `no_route` and the hint mentions the permission. Reset buttons in System Settings since macOS
   27.2.
+- **Tuya global error codes (final review wave, 2026-12-10).** Official table
+  https://developer.tuya.com/en/docs/iot/error-code?id=K989ruxx88swc (also
+  https://developer.tuya.com/en/docs/iot/global-error-code?id=Kaa7xrmxyveaf), fetched via Context7
+  (`/websites/developer_tuya_en`): 1004 `sign invalid`, 1010 `token is expired`, 1011 `token
+  invalid`, 1013 `request time is invalid` ("The request timestamp has expired... quite different
+  from the current time"). The driver maps 1013 to `Remote` + detail `clock_skew` (hint
+  `error.hint.clock_skew`: check the Mac's date and time), never to `Auth`.
+- **wry 0.58.2 (crate source, `src/lib.rs`).** `WebViewBuilder::with_on_page_load_handler(Fn(PageLoadEvent,
+  String))` with `PageLoadEvent::{Started, Finished}`; `WebViewBuilderExtDarwin::with_on_web_content_process_terminate_handler(Fn())`
+  (macOS/iOS trait, must be imported); `WebView::reload() -> wry::Result<()>`.

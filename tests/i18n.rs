@@ -199,3 +199,22 @@ fn rf6_ambiguous_hint_tokens_have_lan_and_cloud_variants() {
         }
     }
 }
+
+/// The string items of `const <name> = [...]` in ui/logic.js.
+fn js_array(name: &str) -> Vec<String> {
+    let src = include_str!("../ui/logic.js");
+    let start = src.find(&format!("const {name} = [")).unwrap_or_else(|| panic!("{name} not in ui/logic.js"));
+    let rest = &src[start..];
+    let body = &rest[rest.find('[').unwrap() + 1..rest.find(']').unwrap()];
+    body.split(',')
+        .map(|s| s.trim().trim_matches('\'').trim_matches('"').to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+#[test]
+fn ui_hint_token_lists_match_rust() {
+    // ui/logic.js keeps its own copy of the hint token lists: they must not drift.
+    assert_eq!(js_array("HINT_TOKENS"), ac_bar::net::HINT_TOKENS);
+    assert_eq!(js_array("PER_KIND_HINT_TOKENS"), ac_bar::net::PER_KIND_HINT_TOKENS);
+}

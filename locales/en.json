@@ -140,5 +140,6 @@
   "error.hint.lan.connection_refused": "The air conditioner refused the connection. It accepts only one connection at a time, so close the Midea app or other tools using it; also check that the IP address still belongs to this unit.",
   "error.hint.cloud.no_route": "Your Mac has no route to the Tuya cloud. A company VPN or firewall may be blocking it: try with the VPN disconnected, or ask IT to allow the Tuya cloud domain.",
   "error.hint.cloud.connect_timeout": "The Tuya cloud didn't answer. A company firewall or proxy may be dropping the traffic: try with the VPN disconnected, check the data center in Settings, or ask IT to allow the Tuya cloud domain.",
-  "error.hint.cloud.connection_refused": "The connection to the Tuya cloud was refused. A company firewall or proxy may be rejecting it: try with the VPN disconnected, check the data center in Settings, or ask IT to allow the Tuya cloud domain."
+  "error.hint.cloud.connection_refused": "The connection to the Tuya cloud was refused. A company firewall or proxy may be rejecting it: try with the VPN disconnected, check the data center in Settings, or ask IT to allow the Tuya cloud domain.",
+  "error.hint.clock_skew": "The Tuya cloud rejected the request time: your Mac's date and time look wrong. Turn on \"Set time and date automatically\" in System Settings > General > Date & Time, then try again."
 }

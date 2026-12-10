@@ -140,5 +140,6 @@
   "error.hint.lan.connection_refused": "O ar-condicionado recusou a conexão. Ele aceita só uma conexão por vez, então feche o app da Midea ou outras ferramentas que estejam usando o aparelho; confira também se o IP ainda é deste aparelho.",
   "error.hint.cloud.no_route": "Seu Mac não encontra um caminho até a nuvem da Tuya. A VPN ou o firewall da empresa pode estar bloqueando: tente com a VPN desconectada ou peça à TI para liberar o domínio da nuvem da Tuya.",
   "error.hint.cloud.connect_timeout": "A nuvem da Tuya não respondeu. O firewall ou proxy da empresa pode estar descartando o tráfego: tente com a VPN desconectada, confira o data center nos Ajustes ou peça à TI para liberar o domínio da nuvem da Tuya.",
-  "error.hint.cloud.connection_refused": "A conexão com a nuvem da Tuya foi recusada. O firewall ou proxy da empresa pode estar rejeitando: tente com a VPN desconectada, confira o data center nos Ajustes ou peça à TI para liberar o domínio da nuvem da Tuya."
+  "error.hint.cloud.connection_refused": "A conexão com a nuvem da Tuya foi recusada. O firewall ou proxy da empresa pode estar rejeitando: tente com a VPN desconectada, confira o data center nos Ajustes ou peça à TI para liberar o domínio da nuvem da Tuya.",
+  "error.hint.clock_skew": "A nuvem da Tuya recusou o horário da requisição: a data e a hora do seu Mac parecem erradas. Ative \"Definir data e hora automaticamente\" em Ajustes do Sistema > Geral > Data e Hora e tente de novo."
 }

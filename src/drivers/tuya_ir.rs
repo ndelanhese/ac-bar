@@ -9,8 +9,9 @@
 //   Headers: client_id, sign, sign_method=HMAC-SHA256, t, access_token (not for token calls).
 // - Token: GET /v1.0/token?grant_type=1 -> {success, result:{access_token, expire_time (seconds), refresh_token}}.
 //   Same signing doc (example request). We re-fetch instead of using refresh_token.
-//   Token-invalid code is 1010 (named TOKEN_INVALID in Tuya's python SDK ecosystem; the official global
-//   error table was not reachable, so 1011 is also treated as expiry defensively). 1004 = sign invalid.
+//   Global error codes (https://developer.tuya.com/en/docs/iot/error-code?id=K989ruxx88swc):
+//   1010 token is expired, 1011 token invalid (both: drop the token, retry once), 1004 sign invalid,
+//   1013 request time is invalid (the `t` header is too far from Tuya's clock: the Mac's clock is off).
 // - Region base URLs: https://developer.tuya.com/en/docs/iot/api-request?id=Ka4a8uuo1j4t4
 //   Western America https://openapi.tuyaus.com, Central Europe https://openapi.tuyaeu.com,
 //   Eastern America https://openapi-ueaz.tuyaus.com, Western Europe https://openapi-weaz.tuyaeu.com,
@@ -41,11 +42,11 @@ pub struct TuyaCreds {
     pub base_url: String,
 }
 
-// Never print the secret.
+// Never print the credentials.
 impl std::fmt::Debug for TuyaCreds {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TuyaCreds")
-            .field("access_id", &self.access_id)
+            .field("access_id", &"<redacted>")
             .field("access_secret", &"<redacted>")
             .field("base_url", &self.base_url)
             .finish()
@@ -58,9 +59,15 @@ pub struct RemoteInfo {
     pub name: String,
 }
 
-const CODE_TOKEN_INVALID: i64 = 1010;
-const CODE_TOKEN_EXPIRED: i64 = 1011;
+const CODE_TOKEN_EXPIRED: i64 = 1010;
+const CODE_TOKEN_INVALID: i64 = 1011;
 const CODE_SIGN_INVALID: i64 = 1004;
+const CODE_REQUEST_TIME_INVALID: i64 = 1013;
+
+/// Not `Auth`: the credentials are fine, so the UI must not send the user to Settings.
+fn clock_skew() -> ErrorInfo {
+    err(ErrorCode::Remote, crate::net::CLOCK_SKEW)
+}
 const TOKEN_MARGIN: Duration = Duration::from_secs(60);
 
 fn err(code: ErrorCode, detail: impl Into<String>) -> ErrorInfo {
@@ -141,10 +148,13 @@ struct Token {
     expires_at: Instant,
 }
 
+type HttpFactory = Arc<dyn Fn() -> reqwest::Result<reqwest::Client> + Send + Sync>;
+
 /// Signed HTTP client with an in-memory token.
 struct Client {
     creds: TuyaCreds,
-    http: reqwest::Client,
+    /// Called once per request (see `net::http_client`); tests inject a fixed client.
+    http: HttpFactory,
     token: tokio::sync::Mutex<Option<Token>>,
 }
 
@@ -152,7 +162,7 @@ impl Client {
     fn new(creds: TuyaCreds) -> Self {
         Self {
             creds,
-            http: crate::net::http_client(),
+            http: Arc::new(crate::net::http_client),
             token: tokio::sync::Mutex::new(None),
         }
     }
@@ -176,13 +186,13 @@ impl Client {
             token,
         );
         let url = format!("{}{}", self.creds.base_url.trim_end_matches('/'), path);
+        let http = (self.http)().map_err(|_| err(ErrorCode::Io, "http_client"))?;
         let mut req = match method {
-            "POST" => self
-                .http
+            "POST" => http
                 .post(url)
                 .header("Content-Type", "application/json")
                 .body(body.to_string()),
-            _ => self.http.get(url),
+            _ => http.get(url),
         }
         .header("client_id", &self.creds.access_id)
         .header("sign", sig)
@@ -213,6 +223,9 @@ impl Client {
             .raw("GET", "/v1.0/token?grant_type=1", "", None)
             .await?;
         if !env.success {
+            if env.code == Some(CODE_REQUEST_TIME_INVALID) {
+                return Err(clock_skew());
+            }
             return Err(err(
                 ErrorCode::Auth,
                 env.code.map(|c| c.to_string()).unwrap_or_default(),
@@ -270,6 +283,8 @@ impl Client {
                 CODE_TOKEN_INVALID | CODE_TOKEN_EXPIRED | CODE_SIGN_INVALID => {
                     return Err(err(ErrorCode::Auth, detail))
                 }
+                // A retry would carry the same skewed `t`.
+                CODE_REQUEST_TIME_INVALID => return Err(clock_skew()),
                 _ => return Err(err(ErrorCode::Remote, detail)),
             }
         }
@@ -345,11 +360,17 @@ impl TuyaIrDriver {
         }
     }
 
+    /// Replace how the per-request HTTP client is built (tests count the builds).
+    pub fn with_http_factory(mut self, f: impl Fn() -> reqwest::Client + Send + Sync + 'static) -> Self {
+        self.client.http = Arc::new(move || Ok(f()));
+        self
+    }
+
     /// Replace the HTTP client (tests use `net::client_builder().no_proxy()` so a system proxy on
     /// the test machine cannot intercept loopback requests).
-    pub fn with_http_client(mut self, http: reqwest::Client) -> Self {
-        self.client.http = http;
-        self
+    /// The same client is then reused for every request.
+    pub fn with_http_client(self, http: reqwest::Client) -> Self {
+        self.with_http_factory(move || http.clone())
     }
 
     /// Inject the clock used for `Source::LastSent` (tests).

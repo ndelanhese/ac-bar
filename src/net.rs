@@ -1,6 +1,8 @@
 //! Network helpers that keep the app working with a corporate VPN connected.
 //!
-//! - `http_client()`: the one reqwest client for the Tuya cloud. reqwest 0.13's `rustls` feature
+//! - `http_client()`: a reqwest client for the Tuya cloud, built fresh for every request (the
+//!   system proxy is read only when a client is built, and pooled connections go stale across
+//!   sleep and VPN toggles; a few Tuya calls per minute make the rebuild cost moot). reqwest 0.13's `rustls` feature
 //!   verifies with `rustls-platform-verifier` (macOS Security.framework, so a company root CA in
 //!   the Keychain is trusted) and `system-proxy` reads the static HTTP/HTTPS proxy from macOS
 //!   System Configuration (plus `HTTPS_PROXY`-style env vars). PAC/WPAD and the proxy exceptions
@@ -22,6 +24,8 @@ pub const CONNECTION_REFUSED: Token = "connection_refused";
 pub const TLS_UNTRUSTED: Token = "tls_untrusted";
 pub const PROXY_BLOCKED: Token = "proxy_blocked";
 pub const DNS_FAILED: Token = "dns_failed";
+/// Not a network failure: Tuya rejected the request time (error 1013), so the Mac's clock is off.
+pub const CLOCK_SKEW: Token = "clock_skew";
 /// Every token that has an `error.hint.<token>` locale key.
 pub const HINT_TOKENS: &[Token] = &[
     NO_ROUTE,
@@ -30,6 +34,7 @@ pub const HINT_TOKENS: &[Token] = &[
     TLS_UNTRUSTED,
     PROXY_BLOCKED,
     DNS_FAILED,
+    CLOCK_SKEW,
 ];
 
 /// Tokens both drivers can emit: their hint has a LAN (Midea) and a cloud (Tuya) variant,
@@ -51,8 +56,8 @@ pub fn client_builder() -> reqwest::ClientBuilder {
         .connect_timeout(CONNECT_TIMEOUT_HTTP)
 }
 
-pub fn http_client() -> reqwest::Client {
-    client_builder().build().expect("reqwest client")
+pub fn http_client() -> reqwest::Result<reqwest::Client> {
+    client_builder().build()
 }
 
 /// One address of one interface (an interface with several addresses appears several times).

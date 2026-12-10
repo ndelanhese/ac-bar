@@ -162,6 +162,13 @@ test('[RF 6] hintKey picks the lan/cloud variant by AC kind, neutral otherwise',
   }
 });
 
+test('clock_skew (Tuya 1013) hints at the date and time, for any kind, and keeps Retry', () => {
+  const L = load();
+  const err = { code: 'remote', detail: 'clock_skew' };
+  for (const kind of ['tuya_ir', 'midea', undefined]) assert.equal(L.hintKey(err, kind), 'error.hint.clock_skew');
+  assert.equal(L.errorAction(err), 'retry');
+});
+
 test('[RF 6] errorAnnouncement appends the hint to the error', () => {
   const L = load();
   const t = (k) => '<' + k + '>';
