@@ -11,6 +11,10 @@ struct Fake {
     fail: bool,
     fail_send: AtomicBool,
     send_delay: Duration,
+    get_delay: Duration,
+    /// get/send currently running on this AC; `overlapped` latches if it ever exceeds 1.
+    in_flight: AtomicUsize,
+    overlapped: AtomicBool,
     get_calls: AtomicUsize,
     state: Mutex<AcState>,
     sent: Mutex<Vec<Command>>,
@@ -24,6 +28,9 @@ impl Fake {
             fail,
             fail_send: AtomicBool::new(false),
             send_delay,
+            get_delay: Duration::ZERO,
+            in_flight: AtomicUsize::new(0),
+            overlapped: AtomicBool::new(false),
             get_calls: AtomicUsize::new(0),
             state: Mutex::new(AcState::default_off()),
             sent: Mutex::new(vec![]),
@@ -38,6 +45,19 @@ impl Fake {
     }
     fn slow(d: Duration) -> Arc<Self> {
         Self::build(false, d)
+    }
+    fn slow_io(get: Duration, send: Duration) -> Arc<Self> {
+        let mut f = Self::build(false, send);
+        Arc::get_mut(&mut f).unwrap().get_delay = get;
+        f
+    }
+    fn enter(&self) {
+        if self.in_flight.fetch_add(1, Ordering::SeqCst) > 0 {
+            self.overlapped.store(true, Ordering::SeqCst);
+        }
+    }
+    fn leave(&self) {
+        self.in_flight.fetch_sub(1, Ordering::SeqCst);
     }
     fn sent(&self) -> Vec<Command> {
         self.sent.lock().unwrap().clone()
@@ -58,6 +78,9 @@ impl AcBackend for Fake {
     fn get(&self) -> BoxFuture<'_, Result<AcState, ErrorInfo>> {
         Box::pin(async move {
             self.get_calls.fetch_add(1, Ordering::SeqCst);
+            self.enter();
+            tokio::time::sleep(self.get_delay).await;
+            self.leave();
             if self.fail {
                 Err(unreachable())
             } else {
@@ -71,7 +94,9 @@ impl AcBackend for Fake {
                 return Err(unreachable());
             }
             self.events.lock().unwrap().push(format!("start:{cmd:?}"));
+            self.enter();
             tokio::time::sleep(self.send_delay).await;
+            self.leave();
             self.events.lock().unwrap().push(format!("end:{cmd:?}"));
             if self.fail_send.load(Ordering::SeqCst) {
                 return Err(unreachable());
@@ -304,4 +329,56 @@ async fn dropped_last_caller_still_sends() {
     caller.abort();
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(fake.sent(), vec![Command::SetTemp(20)]);
+}
+
+// [RF 1] A slow AC must never hold up another AC.
+#[tokio::test(start_paused = true)]
+async fn slow_get_on_one_ac_does_not_block_command_on_another() {
+    let a = Fake::slow_io(Duration::from_secs(3), Duration::ZERO);
+    let b = Fake::ok();
+    let svc = Arc::new(service(vec![("a", a.clone()), ("b", b.clone())]));
+    let snap = tokio::spawn({
+        let svc = svc.clone();
+        async move { svc.snapshot().await }
+    });
+    tokio::task::yield_now().await; // let the snapshot start A's 3 s get
+    let t0 = tokio::time::Instant::now();
+    svc.command("b", Command::SetPower(true)).await.unwrap();
+    assert!(t0.elapsed() < Duration::from_millis(100), "{:?}", t0.elapsed());
+    assert_eq!(b.sent(), vec![Command::SetPower(true)]);
+    snap.await.unwrap();
+}
+
+// [RF 1] Midea accepts one local connection: get and send on one AC are serialized.
+#[tokio::test(start_paused = true)]
+async fn get_and_send_on_same_ac_never_overlap() {
+    let a = Fake::slow_io(Duration::from_secs(1), Duration::from_secs(1));
+    let svc = service(vec![("a", a.clone())]);
+    let (views, sent) = tokio::join!(svc.snapshot(), svc.command("a", Command::SetPower(true)));
+    assert!(views[0].state.is_ok());
+    sent.unwrap();
+    // cache-miss get inside a SetTemp, racing another snapshot
+    let (_, t) = tokio::join!(svc.snapshot(), svc.command("a", Command::SetTemp(20)));
+    t.unwrap();
+    assert!(!a.overlapped.load(Ordering::SeqCst), "get and send overlapped on one AC");
+}
+
+#[tokio::test(start_paused = true)]
+async fn snapshot_does_not_hold_lock_across_debounce_sleep() {
+    let a = Fake::ok();
+    let svc = Arc::new(service(vec![("a", a.clone())]));
+    let cmd = tokio::spawn({
+        let svc = svc.clone();
+        async move { svc.command("a", Command::SetTemp(27)).await }
+    });
+    tokio::time::sleep(Duration::from_millis(10)).await; // inside the 400 ms window
+    let t0 = tokio::time::Instant::now();
+    let views = svc.snapshot().await;
+    assert!(t0.elapsed() < Duration::from_millis(100), "snapshot waited {:?}", t0.elapsed());
+    assert_eq!(temp(&views[0].state), 27);
+    // a second set_temp can still enter the window and supersede the first
+    let t = svc.command("a", Command::SetTemp(28)).await.unwrap();
+    assert_eq!(t.temp_c, 28);
+    cmd.await.unwrap().unwrap();
+    assert_eq!(a.sent(), vec![Command::SetTemp(28)]);
 }

@@ -128,8 +128,6 @@ fn decode_icon(bytes: &[u8], scale: f64) -> Option<Icon> {
 struct App {
     locale: Locale,
     service: Arc<Service>,
-    /// One network operation at a time: the Midea device accepts a single connection.
-    net: Arc<tokio::sync::Mutex<()>>,
     rt: tokio::runtime::Runtime,
     proxy: EventLoopProxy<UserEvent>,
     window: Window,
@@ -300,23 +298,18 @@ impl App {
             return;
         }
         self.snap_in_flight = true;
-        let (svc, net, proxy) = (self.service.clone(), self.net.clone(), self.proxy.clone());
+        let (svc, proxy) = (self.service.clone(), self.proxy.clone());
         self.rt.spawn(async move {
-            let views = {
-                let _gate = net.lock().await;
-                svc.snapshot().await
-            };
+            let views = svc.snapshot().await;
             let _ = proxy.send_event(UserEvent::Snapshot(views));
         });
     }
 
     fn command(&self, ac: String, cmd: Command) {
-        let (svc, net, proxy) = (self.service.clone(), self.net.clone(), self.proxy.clone());
+        // Not gated by snapshots: Service serializes I/O per AC only.
+        let (svc, proxy) = (self.service.clone(), self.proxy.clone());
         self.rt.spawn(async move {
-            let res = {
-                let _gate = net.lock().await;
-                svc.command(&ac, cmd).await
-            };
+            let res = svc.command(&ac, cmd).await;
             let _ = proxy.send_event(match res {
                 Ok(_) => UserEvent::CommandOk,
                 Err(e) => UserEvent::CommandFailed(ac, e),
@@ -480,7 +473,6 @@ fn main() {
     let mut app = App {
         locale,
         service: Arc::new(service),
-        net: Arc::default(),
         rt,
         proxy,
         window,

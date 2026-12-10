@@ -86,7 +86,8 @@ impl Slot {
 #[derive(Default)]
 struct Shared {
     slot: Mutex<Slot>,
-    /// Held around every `backend.send`: sends for one AC never overlap, results apply in order.
+    /// Held around every `backend.send` and `backend.get` of this AC: I/O on one AC never
+    /// overlaps and results apply in order. Never held across the debounce sleep.
     send_lock: tokio::sync::Mutex<()>,
 }
 
@@ -169,7 +170,12 @@ impl Service {
     pub async fn snapshot(&self) -> Vec<AcView> {
         join_all(self.entries.iter().map(|e| async move {
             let state = match &e.backend {
-                Ok(b) => b.get().await,
+                // send_lock: a get never overlaps a send on the same AC (Midea allows one
+                // local connection); other ACs are independent.
+                Ok(b) => {
+                    let _guard = e.shared.send_lock.lock().await;
+                    b.get().await
+                }
                 Err(err) => Err(err.clone()),
             };
             let state = state.map(|s| {
@@ -216,7 +222,11 @@ impl Service {
         let cached = shared.slot.lock().unwrap().last.clone();
         let base = match cached {
             Some(s) => s,
-            None => backend.get().await?,
+            // Lock only for the get; it is released before the debounce sleep below.
+            None => {
+                let _guard = shared.send_lock.lock().await;
+                backend.get().await?
+            }
         };
         let optimistic = base.apply(&cmd);
         let mine = {
