@@ -184,63 +184,44 @@ impl App {
         }
     }
 
-    /// Tray rect (physical pixels of its own screen) -> logical tray rect + logical screen
-    /// frame. Each monitor has its own scale, so "divide by each scale and see which frame
-    /// contains it" is ambiguous with mixed DPI (a 1x external at x=2000 halves into a 2x main
-    /// display). The cursor disambiguates: on a click it is on the icon, and tao reports it
-    /// scaled by the primary monitor's factor, so it converts back to points exactly.
+    /// Gathers the inputs for `popover::locate_tray` (pure, tested). tao reports the cursor
+    /// scaled by the primary monitor's factor, so dividing by it gives exact points; the
+    /// cursor is only used for a click (it is then on the icon).
     fn locate(&self, rect: Option<tray_icon::Rect>, use_cursor: bool) -> (Rect, Rect) {
-        let monitors: Vec<_> = self.window.available_monitors().collect();
-        let frame = |m: &tao::monitor::MonitorHandle| {
+        let points = |m: &tao::monitor::MonitorHandle| {
             let s = m.scale_factor();
             let (p, z) = (m.position(), m.size());
-            Rect {
+            let frame = Rect {
                 x: p.x as f64 / s,
                 y: p.y as f64 / s,
                 w: z.width as f64 / s,
                 h: z.height as f64 / s,
-            }
-        };
-        let tray_in = |r: &tray_icon::Rect, m: &tao::monitor::MonitorHandle| {
-            let s = m.scale_factor();
-            let tray = Rect {
-                x: r.position.x / s,
-                y: r.position.y / s,
-                w: r.size.width as f64 / s,
-                h: r.size.height as f64 / s,
             };
-            let screen = frame(m);
-            let inside = tray.w > 0.0 && screen.contains(tray.x + tray.w / 2.0, tray.y + tray.h / 2.0);
-            inside.then_some((tray, screen))
+            (frame, s)
         };
-        if let Some(r) = rect {
-            let primary_scale = self.window.primary_monitor().map_or(1.0, |m| m.scale_factor());
-            let under_cursor = self
-                .window
-                .cursor_position()
-                .ok()
-                .filter(|_| use_cursor)
-                .and_then(|c| self.window.monitor_from_point(c.x / primary_scale, c.y / primary_scale));
-            if let Some(found) = under_cursor.as_ref().and_then(|m| tray_in(&r, m)) {
-                return found;
-            }
-            if let Some(found) = monitors.iter().find_map(|m| tray_in(&r, m)) {
-                return found;
-            }
-        }
-        // No usable rect: top center of the primary screen.
-        let screen = self
-            .window
-            .primary_monitor()
-            .or_else(|| monitors.first().cloned())
-            .map_or(Rect { x: 0.0, y: 0.0, w: 1440.0, h: 900.0 }, |m| frame(&m));
-        let tray = Rect {
-            x: screen.x + screen.w / 2.0 - 12.0,
-            y: screen.y,
-            w: 24.0,
-            h: 24.0,
+        let monitors: Vec<(Rect, f64)> = self.window.available_monitors().map(|m| points(&m)).collect();
+        let primary = self.window.primary_monitor();
+        let primary_scale = primary.as_ref().map_or(1.0, |m| m.scale_factor());
+        let Some(r) = rect.filter(|r| r.size.width > 0) else {
+            // No icon rect (debug show before layout): top center of the primary screen.
+            let screen = primary
+                .map(|p| points(&p).0)
+                .or(monitors.first().map(|(f, _)| *f))
+                .unwrap_or(popover::FALLBACK_SCREEN);
+            let tray = Rect { x: screen.x + screen.w / 2.0 - 12.0, y: screen.y, w: 24.0, h: 24.0 };
+            return (tray, screen);
         };
-        (tray, screen)
+        let cursor = use_cursor
+            .then(|| self.window.cursor_position().ok())
+            .flatten()
+            .map(|c| (c.x / primary_scale, c.y / primary_scale));
+        let tray_px = Rect {
+            x: r.position.x,
+            y: r.position.y,
+            w: r.size.width as f64,
+            h: r.size.height as f64,
+        };
+        popover::locate_tray(tray_px, &monitors, cursor)
     }
 
     /// Sizes the window to the clamped content height and pins its top-left at `anchor`

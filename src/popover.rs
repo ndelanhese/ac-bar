@@ -54,3 +54,35 @@ pub fn clamp_height(requested: f64, screen_height: f64) -> f64 {
     }
     requested.ceil().min(max).max(MIN_HEIGHT)
 }
+
+/// Screen assumed when no display is known at all.
+pub const FALLBACK_SCREEN: Rect = Rect { x: 0.0, y: 0.0, w: 1440.0, h: 900.0 };
+
+/// Finds the display that holds the menu bar icon and converts the icon's rect to points.
+///
+/// - `tray_px`: icon rect in physical pixels of its own display (tray-icon's `Click.rect`).
+/// - `monitors`: `(frame in points, backing scale)` per display.
+/// - `cursor_pts`: cursor in points, when the show comes from a click (it is on the icon).
+///
+/// Rule: the display containing the cursor; else the first display whose frame contains the
+/// icon's center once converted with THAT display's scale; else the first display. With
+/// mixed DPI the rect alone can be ambiguous (1x external at 2000 px = 1000 pt on a 2x main),
+/// so without a cursor the first listed match wins. No displays: `FALLBACK_SCREEN` at scale
+/// 1. A non-finite or non-positive scale counts as 1. Returns (icon in points, screen frame).
+pub fn locate_tray(tray_px: Rect, monitors: &[(Rect, f64)], cursor_pts: Option<(f64, f64)>) -> (Rect, Rect) {
+    let convert = |s: f64| {
+        let s = if s.is_finite() && s > 0.0 { s } else { 1.0 };
+        Rect { x: tray_px.x / s, y: tray_px.y / s, w: tray_px.w / s, h: tray_px.h / s }
+    };
+    let by_cursor = cursor_pts.and_then(|(cx, cy)| monitors.iter().find(|(f, _)| f.contains(cx, cy)));
+    let by_center = || {
+        monitors.iter().find(|(f, s)| {
+            let t = convert(*s);
+            f.contains(t.x + t.w / 2.0, t.y + t.h / 2.0)
+        })
+    };
+    match by_cursor.or_else(by_center).or(monitors.first()) {
+        Some((frame, scale)) => (convert(*scale), *frame),
+        None => (convert(1.0), FALLBACK_SCREEN),
+    }
+}

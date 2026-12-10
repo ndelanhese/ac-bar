@@ -1,4 +1,4 @@
-use ac_bar::popover::{clamp_height, position_under, Rect, Size, EDGE, GAP, MAX_HEIGHT, MIN_HEIGHT, WIDTH};
+use ac_bar::popover::{clamp_height, locate_tray, position_under, FALLBACK_SCREEN, Rect, Size, EDGE, GAP, MAX_HEIGHT, MIN_HEIGHT, WIDTH};
 
 const WIN: Size = Size { w: WIDTH, h: 300.0 };
 
@@ -60,4 +60,65 @@ fn resize_height_is_clamped() {
     assert_eq!(clamp_height(f64::NAN, 1000.0), MIN_HEIGHT);
     assert_eq!(clamp_height(f64::INFINITY, 1000.0), MAX_HEIGHT);
     assert_eq!(clamp_height(300.6, 1000.0), 301.0);
+}
+
+// [RF 4] Picking the tray's display with mixed DPI. Frames are in points; the tray rect is in
+// physical pixels of its own display.
+const MAIN_2X: (Rect, f64) = (Rect { x: 0.0, y: 0.0, w: 1512.0, h: 982.0 }, 2.0);
+const EXT_1X: (Rect, f64) = (Rect { x: 1512.0, y: 0.0, w: 1920.0, h: 1080.0 }, 1.0);
+const LEFT_1X: (Rect, f64) = (Rect { x: -1920.0, y: -200.0, w: 1920.0, h: 1080.0 }, 1.0);
+
+fn px(x: f64, y: f64) -> Rect {
+    Rect { x, y, w: 30.0, h: 24.0 }
+}
+
+#[test]
+fn locate_tray_uses_cursor_for_mixed_dpi() {
+    // x=2000 px on the 1x external; divided by the main display's scale (2) it is x=1000,
+    // inside the main frame too. Only the cursor can tell them apart.
+    let mons = [MAIN_2X, EXT_1X];
+    let (tray, screen) = locate_tray(px(2000.0, 0.0), &mons, Some((2010.0, 10.0)));
+    assert_eq!(screen, EXT_1X.0);
+    assert_eq!(tray, px(2000.0, 0.0));
+
+    // same rect, cursor on the main display: converted with scale 2
+    let (tray, screen) = locate_tray(px(2000.0, 0.0), &mons, Some((1005.0, 5.0)));
+    assert_eq!(screen, MAIN_2X.0);
+    assert_eq!(tray, Rect { x: 1000.0, y: 0.0, w: 15.0, h: 12.0 });
+}
+
+#[test]
+fn locate_tray_without_cursor_uses_each_displays_own_scale() {
+    let mons = [MAIN_2X, EXT_1X];
+    // 3300 px: on main it would be 1650 pt (outside main); on the external it is inside
+    let (tray, screen) = locate_tray(px(3300.0, 0.0), &mons, None);
+    assert_eq!(screen, EXT_1X.0);
+    assert_eq!(tray, px(3300.0, 0.0));
+    // a cursor outside every display is ignored, same result
+    assert_eq!(locate_tray(px(3300.0, 0.0), &mons, Some((-9999.0, -9999.0))).1, EXT_1X.0);
+    // truly ambiguous without a cursor (both conversions land inside): first listed wins
+    assert_eq!(locate_tray(px(2000.0, 0.0), &mons, None).1, MAIN_2X.0);
+}
+
+#[test]
+fn locate_tray_handles_negative_origin_and_degenerate_input() {
+    let mons = [MAIN_2X, LEFT_1X];
+    let (tray, screen) = locate_tray(px(-1000.0, -200.0), &mons, None);
+    assert_eq!(screen, LEFT_1X.0);
+    assert_eq!(tray, px(-1000.0, -200.0));
+    let (_, screen) = locate_tray(px(-1000.0, -200.0), &mons, Some((-990.0, -190.0)));
+    assert_eq!(screen, LEFT_1X.0);
+
+    // nothing matches: first display, rect converted with its scale
+    let (tray, screen) = locate_tray(px(99_999.0, 0.0), &mons, None);
+    assert_eq!(screen, MAIN_2X.0);
+    assert_eq!(tray.x, 49_999.5);
+
+    // no displays at all / NaN: documented fallback, no panic
+    let (tray, screen) = locate_tray(px(100.0, 0.0), &[], None);
+    assert_eq!(screen, FALLBACK_SCREEN);
+    assert_eq!(tray, px(100.0, 0.0));
+    let nan = Rect { x: f64::NAN, y: 0.0, w: 30.0, h: 24.0 };
+    let (_, screen) = locate_tray(nan, &[(MAIN_2X.0, f64::NAN)], Some((f64::NAN, 0.0)));
+    assert_eq!(screen, MAIN_2X.0);
 }
