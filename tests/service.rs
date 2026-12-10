@@ -3,32 +3,47 @@ use ac_bar::model::{AcState, Command, ErrorCode, ErrorInfo};
 use ac_bar::service::{AcBackend, AcView, KindTag, Service};
 use futures_util::future::{join_all, BoxFuture};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 struct Fake {
     fail: bool,
+    fail_send: AtomicBool,
+    send_delay: Duration,
+    get_calls: AtomicUsize,
     state: Mutex<AcState>,
     sent: Mutex<Vec<Command>>,
+    /// "start:<cmd>" / "end:<cmd>" per send, to assert non-overlap.
+    events: Mutex<Vec<String>>,
 }
 
 impl Fake {
-    fn ok() -> Arc<Self> {
+    fn build(fail: bool, send_delay: Duration) -> Arc<Self> {
         Arc::new(Self {
-            fail: false,
+            fail,
+            fail_send: AtomicBool::new(false),
+            send_delay,
+            get_calls: AtomicUsize::new(0),
             state: Mutex::new(AcState::default_off()),
             sent: Mutex::new(vec![]),
+            events: Mutex::new(vec![]),
         })
     }
+    fn ok() -> Arc<Self> {
+        Self::build(false, Duration::ZERO)
+    }
     fn failing() -> Arc<Self> {
-        Arc::new(Self {
-            fail: true,
-            state: Mutex::new(AcState::default_off()),
-            sent: Mutex::new(vec![]),
-        })
+        Self::build(true, Duration::ZERO)
+    }
+    fn slow(d: Duration) -> Arc<Self> {
+        Self::build(false, d)
     }
     fn sent(&self) -> Vec<Command> {
         self.sent.lock().unwrap().clone()
+    }
+    fn gets(&self) -> usize {
+        self.get_calls.load(Ordering::SeqCst)
     }
 }
 
@@ -42,6 +57,7 @@ fn unreachable() -> ErrorInfo {
 impl AcBackend for Fake {
     fn get(&self) -> BoxFuture<'_, Result<AcState, ErrorInfo>> {
         Box::pin(async move {
+            self.get_calls.fetch_add(1, Ordering::SeqCst);
             if self.fail {
                 Err(unreachable())
             } else {
@@ -52,6 +68,12 @@ impl AcBackend for Fake {
     fn send(&self, cmd: Command) -> BoxFuture<'_, Result<AcState, ErrorInfo>> {
         Box::pin(async move {
             if self.fail {
+                return Err(unreachable());
+            }
+            self.events.lock().unwrap().push(format!("start:{cmd:?}"));
+            tokio::time::sleep(self.send_delay).await;
+            self.events.lock().unwrap().push(format!("end:{cmd:?}"));
+            if self.fail_send.load(Ordering::SeqCst) {
                 return Err(unreachable());
             }
             self.sent.lock().unwrap().push(cmd);
@@ -190,4 +212,96 @@ fn ac_view_serde_shape() {
     let v = serde_json::to_value(&err).unwrap();
     assert_eq!(v["kind"], "midea");
     assert_eq!(v["state"]["err"]["code"], "unreachable");
+}
+
+fn temp(r: &Result<AcState, ErrorInfo>) -> u8 {
+    r.as_ref().unwrap().temp_c
+}
+
+#[tokio::test(start_paused = true)]
+async fn snapshot_during_window_keeps_optimistic_temp() {
+    let fake = Fake::ok();
+    let svc = service(vec![("a", fake.clone())]);
+    let (_, snap) = tokio::join!(svc.command("a", Command::SetTemp(20)), async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        svc.snapshot().await
+    });
+    assert_eq!(temp(&snap[0].state), 20);
+    assert_eq!(fake.sent(), vec![Command::SetTemp(20)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn set_power_during_window_keeps_pending_temp() {
+    let fake = Fake::ok();
+    let svc = service(vec![("a", fake.clone())]);
+    let (_, power) = tokio::join!(svc.command("a", Command::SetTemp(20)), async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        svc.command("a", Command::SetPower(true)).await
+    });
+    assert_eq!(temp(&power), 20);
+    assert!(power.unwrap().power);
+    assert_eq!(
+        fake.sent(),
+        vec![Command::SetPower(true), Command::SetTemp(20)]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_send_then_new_settemp_do_not_overlap() {
+    let fake = Fake::slow(Duration::from_millis(1000));
+    let svc = service(vec![("a", fake.clone())]);
+    let (first, second) = tokio::join!(svc.command("a", Command::SetTemp(20)), async {
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        svc.command("a", Command::SetTemp(21)).await
+    });
+    assert_eq!(
+        *fake.events.lock().unwrap(),
+        [
+            "start:SetTemp(20)",
+            "end:SetTemp(20)",
+            "start:SetTemp(21)",
+            "end:SetTemp(21)"
+        ]
+    );
+    // The first result is overlaid with the newer pending temp; the second is the final one.
+    assert_eq!(temp(&first), 21);
+    assert_eq!(temp(&second), 21);
+    // `last` is the second's result: no re-read needed for the next SetTemp.
+    let gets = fake.gets();
+    svc.command("a", Command::SetTemp(22)).await.unwrap();
+    assert_eq!(fake.gets(), gets);
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_final_send_resets_cache_and_clears_pending() {
+    let fake = Fake::ok();
+    let svc = service(vec![("a", fake.clone())]);
+    fake.fail_send.store(true, Ordering::SeqCst);
+    let r = svc.command("a", Command::SetTemp(20)).await;
+    assert_eq!(r.unwrap_err().code, ErrorCode::Unreachable);
+    fake.fail_send.store(false, Ordering::SeqCst);
+    // Cache was reset: the next SetTemp re-reads the device.
+    let gets = fake.gets();
+    svc.command("a", Command::SetTemp(22)).await.unwrap();
+    assert_eq!(fake.gets(), gets + 1);
+
+    // Pending was cleared: a snapshot shows the device temp, not the failed one.
+    let fake = Fake::ok();
+    let svc = service(vec![("a", fake.clone())]);
+    fake.fail_send.store(true, Ordering::SeqCst);
+    svc.command("a", Command::SetTemp(20)).await.unwrap_err();
+    let snap = svc.snapshot().await;
+    assert_eq!(temp(&snap[0].state), 24);
+}
+
+#[tokio::test(start_paused = true)]
+async fn dropped_last_caller_still_sends() {
+    let fake = Fake::ok();
+    let svc = Arc::new(service(vec![("a", fake.clone())]));
+    let s2 = svc.clone();
+    let caller = tokio::spawn(async move { s2.command("a", Command::SetTemp(20)).await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    caller.abort();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(fake.sent(), vec![Command::SetTemp(20)]);
 }

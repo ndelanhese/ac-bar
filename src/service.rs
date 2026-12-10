@@ -66,15 +66,35 @@ type BackendResult = Result<Arc<dyn AcBackend>, ErrorInfo>;
 struct Slot {
     /// Bumped on every SetTemp; only the call holding the latest value sends.
     generation: u64,
-    /// Last known state (snapshot, send result, or optimistic).
+    /// Last known state (snapshot or send result), always with `pending_temp` overlaid.
     last: Option<AcState>,
+    /// Temp of a SetTemp still inside its window or in flight; overrides `temp_c` of every
+    /// state cached or returned for this AC so a stale device read never reverts it.
+    pending_temp: Option<u8>,
+}
+
+impl Slot {
+    fn overlay(&self, s: AcState) -> AcState {
+        match self.pending_temp {
+            Some(t) => s.apply(&Command::SetTemp(t)),
+            None => s,
+        }
+    }
+}
+
+/// State shared with the detached send task. No std lock is ever held across an await.
+#[derive(Default)]
+struct Shared {
+    slot: Mutex<Slot>,
+    /// Held around every `backend.send`: sends for one AC never overlap, results apply in order.
+    send_lock: tokio::sync::Mutex<()>,
 }
 
 struct Entry {
     cfg: AcConfig,
     /// `Err` = this AC could not be built (e.g. missing secret); it reports that in the snapshot.
     backend: BackendResult,
-    slot: Mutex<Slot>,
+    shared: Arc<Shared>,
 }
 
 pub struct Service {
@@ -120,7 +140,7 @@ impl Service {
                 .map(|(cfg, backend)| Entry {
                     cfg,
                     backend,
-                    slot: Mutex::new(Slot::default()),
+                    shared: Arc::default(),
                 })
                 .collect(),
             debounce: DEBOUNCE,
@@ -152,9 +172,12 @@ impl Service {
                 Ok(b) => b.get().await,
                 Err(err) => Err(err.clone()),
             };
-            if let Ok(s) = &state {
-                e.slot.lock().unwrap().last = Some(s.clone());
-            }
+            let state = state.map(|s| {
+                let mut slot = e.shared.slot.lock().unwrap();
+                let s = slot.overlay(s);
+                slot.last = Some(s.clone());
+                s
+            });
             AcView {
                 id: e.cfg.id.clone(),
                 name: e.cfg.name.clone(),
@@ -180,32 +203,67 @@ impl Service {
                 code: ErrorCode::Remote,
                 detail: Some("unknown_ac".into()),
             })?;
-        let backend = e.backend.as_ref().map_err(Clone::clone)?;
-        let result = if matches!(cmd, Command::SetTemp(_)) {
-            let cached = e.slot.lock().unwrap().last.clone();
-            let base = match cached {
-                Some(s) => s,
-                None => backend.get().await?,
-            };
-            let optimistic = base.apply(&cmd);
-            let mine = {
-                let mut slot = e.slot.lock().unwrap();
-                slot.generation += 1;
-                slot.last = Some(optimistic.clone());
-                slot.generation
-            };
-            tokio::time::sleep(self.debounce).await;
-            if e.slot.lock().unwrap().generation != mine {
+        let backend = e.backend.as_ref().map_err(Clone::clone)?.clone();
+        let shared = e.shared.clone();
+        if !matches!(cmd, Command::SetTemp(_)) {
+            let _guard = shared.send_lock.lock().await;
+            let result = backend.send(cmd).await?;
+            let mut slot = shared.slot.lock().unwrap();
+            let result = slot.overlay(result);
+            slot.last = Some(result.clone());
+            return Ok(result);
+        }
+        let cached = shared.slot.lock().unwrap().last.clone();
+        let base = match cached {
+            Some(s) => s,
+            None => backend.get().await?,
+        };
+        let optimistic = base.apply(&cmd);
+        let mine = {
+            let mut slot = shared.slot.lock().unwrap();
+            slot.generation += 1;
+            slot.pending_temp = Some(optimistic.temp_c);
+            slot.last = Some(optimistic.clone());
+            slot.generation
+        };
+        let window = self.debounce;
+        // Detached: dropping the caller must not cancel a command earlier callers already got Ok for.
+        let task = tokio::spawn(async move {
+            tokio::time::sleep(window).await;
+            let superseded = || shared.slot.lock().unwrap().generation != mine;
+            if superseded() {
+                return Ok(optimistic.clone());
+            }
+            let _guard = shared.send_lock.lock().await;
+            if superseded() {
                 return Ok(optimistic);
             }
-            backend.send(cmd).await
-        } else {
-            backend.send(cmd).await
-        };
-        if let Ok(s) = &result {
-            e.slot.lock().unwrap().last = Some(s.clone());
-        }
-        result
+            let result = backend.send(cmd).await;
+            let mut slot = shared.slot.lock().unwrap();
+            let own = slot.generation == mine;
+            if own {
+                slot.pending_temp = None;
+            }
+            match result {
+                Ok(s) => {
+                    let s = slot.overlay(s);
+                    slot.last = Some(s.clone());
+                    Ok(s)
+                }
+                Err(err) => {
+                    // Superseded callers already returned Ok(optimistic): known limitation,
+                    // the UI is corrected by the next snapshot. Never cache the optimistic state.
+                    slot.last = None;
+                    Err(err)
+                }
+            }
+        });
+        task.await.unwrap_or_else(|_| {
+            Err(ErrorInfo {
+                code: ErrorCode::Io,
+                detail: Some("send_task_failed".into()),
+            })
+        })
     }
 }
 
