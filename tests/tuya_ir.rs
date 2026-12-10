@@ -87,19 +87,37 @@ fn sign_matches_tuya_doc_vector() {
         ),
         "AE4481C692AA80B25F3A7E12C3A5FD9BBF6251539DD78E565A1A72A508A88784"
     );
-    // Without Signature-Headers the header block is empty (still deterministic, uppercase hex).
-    let s = sign(
-        "GET",
-        "/v1.0/token?grant_type=1",
-        "",
-        1588925778000,
-        nonce,
-        cid,
-        secret,
-        None,
+    // No-headers path (the one used on the wire). Inputs: the doc's client_id, secret, t=1588925778000 and
+    // nonce, with an EMPTY Signature-Headers block, i.e. stringToSign = "GET\n<sha256(empty)>\n\n<path>".
+    // Expected values were not published by the doc: computed independently with Python hmac/hashlib
+    // (HMAC-SHA256(client_id + [token] + t + nonce + stringToSign, secret).hexdigest().upper()), and also
+    // recomputed by the reviewer for the token case.
+    assert_eq!(
+        sign(
+            "GET",
+            "/v1.0/token?grant_type=1",
+            "",
+            1588925778000,
+            nonce,
+            cid,
+            secret,
+            None
+        ),
+        "3206F74CBFC2869794FD3013C44F18166BE22AB1FB5FF66F513212264F67F681"
     );
-    assert_eq!(s.len(), 64);
-    assert_eq!(s, s.to_uppercase());
+    assert_eq!(
+        sign(
+            "GET",
+            "/v2.0/apps/schema/users?page_no=1&page_size=50",
+            "",
+            1588925778000,
+            nonce,
+            cid,
+            secret,
+            Some("3f4eda2bdec17232f67c0b188af3eec1")
+        ),
+        "F858D3153DBD4FFA94D59D56B00E2945430F33F0403B8BE575F3A13B1F2D3B47"
+    );
 }
 
 #[tokio::test]
