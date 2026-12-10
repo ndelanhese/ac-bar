@@ -1,0 +1,445 @@
+{
+ "generator": "tools/gen_midea_vectors.py (msmart-ng)",
+ "params": {
+  "token": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+  "key": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+  "device_id": 20015998343868,
+  "timestamp": "0c22380b0a0c1a14"
+ },
+ "query": [
+  {
+   "msg_id": 1,
+   "frame": "aa21ac00000000000003418100ff03ff0002000000000000000000000000030169fe"
+  },
+  {
+   "msg_id": 200,
+   "frame": "aa21ac00000000000003418100ff03ff000200000000000000000000000003c83f61"
+  }
+ ],
+ "encode": [
+  {
+   "state": {
+    "power": true,
+    "temp_c": 24,
+    "mode": "cool",
+    "fan": "auto"
+   },
+   "prior": null,
+   "msg_id": 1,
+   "frame": "aa24ac00000000000002400348667f7f00300000000000000000000000280000000001e7ff"
+  },
+  {
+   "state": {
+    "power": false,
+    "temp_c": 16,
+    "mode": "heat",
+    "fan": "low"
+   },
+   "prior": null,
+   "msg_id": 2,
+   "frame": "aa24ac00000000000002400280287f7f00300000000000000000000004280000000002b335"
+  },
+  {
+   "state": {
+    "power": true,
+    "temp_c": 17,
+    "mode": "dry",
+    "fan": "mid"
+   },
+   "prior": null,
+   "msg_id": 255,
+   "frame": "aa24ac000000000000024003613c7f7f003000000000000000000000002800000000ffed0c"
+  },
+  {
+   "state": {
+    "power": true,
+    "temp_c": 30,
+    "mode": "fan",
+    "fan": "high"
+   },
+   "prior": null,
+   "msg_id": 0,
+   "frame": "aa24ac000000000000024003ae507f7f003000000000000000000000002800000000008e09"
+  },
+  {
+   "state": {
+    "power": true,
+    "temp_c": 22,
+    "mode": "auto",
+    "fan": "auto"
+   },
+   "prior": null,
+   "msg_id": 77,
+   "frame": "aa24ac00000000000002400326667f7f0030000000000000000000000028000000004da517"
+  },
+  {
+   "state": {
+    "power": true,
+    "temp_c": 25,
+    "mode": "cool",
+    "fan": "high"
+   },
+   "prior": "aa22ac00000000000003c00149667f7f003ce0380766ff20000000000037008000002a",
+   "msg_id": 9,
+   "frame": "aa24ac00000000000002400349507f7f003ca0a00700000000000000003700800800091dec"
+  },
+  {
+   "state": {
+    "power": false,
+    "temp_c": 24,
+    "mode": "heat",
+    "fan": "low"
+   },
+   "prior": "aa22ac00000000000003c00098287f7f000000000066ff000000000000000000007fcd",
+   "msg_id": 10,
+   "frame": "aa24ac00000000000002400298287f7f0030000000000000000000000000000000000a975d"
+  },
+  {
+   "state": {
+    "power": true,
+    "temp_c": 25,
+    "mode": "heat",
+    "fan": "low"
+   },
+   "prior": "aa22ac00000000000003c00098287f7f000000000066ff000000000000000000007fcd",
+   "msg_id": 11,
+   "frame": "aa24ac00000000000002400389287f7f0030000000000000000000000000000000000b07fa"
+  },
+  {
+   "state": {
+    "power": true,
+    "temp_c": 27,
+    "mode": "cool",
+    "fan": "auto"
+   },
+   "prior": "aa23ac00000000000303c00145660000003c0010045c6b20000000000000000000020d79",
+   "msg_id": 12,
+   "frame": "aa24ac0000000000000240034b667f7f003c008004000000000000000000000000000c7af6"
+  },
+  {
+   "state": {
+    "power": true,
+    "temp_c": 23,
+    "mode": "dry",
+    "fan": "low"
+   },
+   "prior": "aa22ac00000000000003c001c6147f7f000000000066ff0000000000000000000052df",
+   "msg_id": 13,
+   "frame": "aa24ac000000000000024003c7147f7f0030000000000000000000000000000000000dce07"
+  },
+  {
+   "state": {
+    "power": false,
+    "temp_c": 21,
+    "mode": "auto",
+    "fan": "high"
+   },
+   "prior": "aa22ac00000000000003c00125647f7f000000000066ff000000000000000000004c36",
+   "msg_id": 14,
+   "frame": "aa24ac00000000000002400225647f7f0030000000000000000000000000000000000e2304"
+  },
+  {
+   "state": {
+    "power": true,
+    "temp_c": 22,
+    "mode": "cool",
+    "fan": "mid"
+   },
+   "prior": "aa22ac00000000000003c001c6147f7f000000000066ff0000000000000000000052df",
+   "msg_id": 15,
+   "frame": "aa24ac000000000000024003463c7f7f0030000000000000000000000000000000000fa08c"
+  }
+ ],
+ "decode": [
+  {
+   "frame": "aa1eac00000000000003c0004b1e7f7f000000000069630000000000000d33",
+   "msmart": {
+    "power_on": false,
+    "target_temperature": 27.0,
+    "operational_mode": 2,
+    "fan_speed": 30
+   },
+   "expected": {
+    "power": false,
+    "temp_c": 27,
+    "mode": "cool",
+    "fan": "low"
+   }
+  },
+  {
+   "frame": "aa22ac00000000000303c0014566000000300010045eff00000000000000000069fdb9",
+   "msmart": {
+    "power_on": true,
+    "target_temperature": 21.0,
+    "operational_mode": 2,
+    "fan_speed": 102
+   },
+   "expected": {
+    "power": true,
+    "temp_c": 21,
+    "mode": "cool",
+    "fan": "auto"
+   }
+  },
+  {
+   "frame": "aa23ac00000000000303c00145660000003c0010045c6b20000000000000000000020d79",
+   "msmart": {
+    "power_on": true,
+    "target_temperature": 21.0,
+    "operational_mode": 2,
+    "fan_speed": 102
+   },
+   "expected": {
+    "power": true,
+    "temp_c": 21,
+    "mode": "cool",
+    "fan": "auto"
+   }
+  },
+  {
+   "frame": "aa23ac00000000000203c00188647f7f000000000063450c0056190000000000000497c3",
+   "msmart": {
+    "power_on": true,
+    "target_temperature": 24.0,
+    "operational_mode": 4,
+    "fan_speed": 100
+   },
+   "expected": {
+    "power": true,
+    "temp_c": 24,
+    "mode": "heat",
+    "fan": "high"
+   }
+  },
+  {
+   "frame": "aa23ac00000000000203c00188647f7f000080000064450c00501d00000000000001508e",
+   "msmart": {
+    "power_on": true,
+    "target_temperature": 24.0,
+    "operational_mode": 4,
+    "fan_speed": 100
+   },
+   "expected": {
+    "power": true,
+    "temp_c": 24,
+    "mode": "heat",
+    "fan": "high"
+   }
+  },
+  {
+   "frame": "aa22ac00000000000003c00148667f7f000000000066ff00000000000000000000312c",
+   "msmart": {
+    "power_on": true,
+    "target_temperature": 24.0,
+    "operational_mode": 2,
+    "fan_speed": 102
+   },
+   "expected": {
+    "power": true,
+    "temp_c": 24,
+    "mode": "cool",
+    "fan": "auto"
+   }
+  },
+  {
+   "frame": "aa22ac00000000000003c00098287f7f000000000066ff000000000000000000007fcd",
+   "msmart": {
+    "power_on": false,
+    "target_temperature": 24.5,
+    "operational_mode": 4,
+    "fan_speed": 40
+   },
+   "expected": {
+    "power": false,
+    "temp_c": 24,
+    "mode": "heat",
+    "fan": "low"
+   }
+  },
+  {
+   "frame": "aa22ac00000000000003c001603c7f7f000000000066ff00000000000000000000bfb0",
+   "msmart": {
+    "power_on": true,
+    "target_temperature": 16.0,
+    "operational_mode": 3,
+    "fan_speed": 60
+   },
+   "expected": {
+    "power": true,
+    "temp_c": 16,
+    "mode": "dry",
+    "fan": "mid"
+   }
+  },
+  {
+   "frame": "aa22ac00000000000003c001ae507f7f000000000066ff00000000000000000000be4f",
+   "msmart": {
+    "power_on": true,
+    "target_temperature": 30.0,
+    "operational_mode": 5,
+    "fan_speed": 80
+   },
+   "expected": {
+    "power": true,
+    "temp_c": 30,
+    "mode": "fan",
+    "fan": "high"
+   }
+  },
+  {
+   "frame": "aa22ac00000000000003c00125647f7f000000000066ff000000000000000000004c36",
+   "msmart": {
+    "power_on": true,
+    "target_temperature": 21.0,
+    "operational_mode": 1,
+    "fan_speed": 100
+   },
+   "expected": {
+    "power": true,
+    "temp_c": 21,
+    "mode": "auto",
+    "fan": "high"
+   }
+  },
+  {
+   "frame": "aa22ac00000000000003c001c6147f7f000000000066ff0000000000000000000052df",
+   "msmart": {
+    "power_on": true,
+    "target_temperature": 22.0,
+    "operational_mode": 6,
+    "fan_speed": 20
+   },
+   "expected": {
+    "power": true,
+    "temp_c": 22,
+    "mode": "dry",
+    "fan": "low"
+   }
+  },
+  {
+   "frame": "aa22ac00000000000003c00106327f7f000000000066ff00000000000000000000f3e0",
+   "msmart": {
+    "power_on": true,
+    "target_temperature": 22.0,
+    "operational_mode": 0,
+    "fan_speed": 50
+   },
+   "expected": {
+    "power": true,
+    "temp_c": 22,
+    "mode": "fan",
+    "fan": "mid"
+   }
+  },
+  {
+   "frame": "aa22ac00000000000003c001e6bd7f7f000000000066ff000000000000000000003335",
+   "msmart": {
+    "power_on": true,
+    "target_temperature": 22.0,
+    "operational_mode": 7,
+    "fan_speed": 61
+   },
+   "expected": {
+    "power": true,
+    "temp_c": 22,
+    "mode": "fan",
+    "fan": "high"
+   }
+  },
+  {
+   "frame": "aa22ac00000000000003c00140667f7f000000000066ff01000000000000000000e084",
+   "msmart": {
+    "power_on": true,
+    "target_temperature": 13.0,
+    "operational_mode": 2,
+    "fan_speed": 102
+   },
+   "expected": {
+    "power": true,
+    "temp_c": 16,
+    "mode": "cool",
+    "fan": "auto"
+   }
+  },
+  {
+   "frame": "aa22ac00000000000003c00150667f7f000000000066ff13000000000000000000172b",
+   "msmart": {
+    "power_on": true,
+    "target_temperature": 31.5,
+    "operational_mode": 2,
+    "fan_speed": 102
+   },
+   "expected": {
+    "power": true,
+    "temp_c": 30,
+    "mode": "cool",
+    "fan": "auto"
+   }
+  },
+  {
+   "frame": "aa22ac00000000000003c00149667f7f003ce0380766ff20000000000037008000002a",
+   "msmart": {
+    "power_on": true,
+    "target_temperature": 25.0,
+    "operational_mode": 2,
+    "fan_speed": 102
+   },
+   "expected": {
+    "power": true,
+    "temp_c": 25,
+    "mode": "cool",
+    "fan": "auto"
+   }
+  }
+ ],
+ "v2": [
+  {
+   "frame": "aa21ac00000000000003418100ff03ff0002000000000000000000000000030169fe",
+   "packet": "5a5a011168002000000000000c22380b0a0c1a14bc9a78563412000000000000000000000000000065cd8728fc6a5d31e6464235e81fa3b3e10c552981b23022cb71ea0fc54dc25e29ff4bed361a3a2fbe593a9d1a7210359236890bd32205799bdcc6754a5f1f20"
+  },
+  {
+   "frame": "aa24ac00000000000002400348667f7f00300000000000000000000000280000000001e7ff",
+   "packet": "5a5a011168002000000000000c22380b0a0c1a14bc9a7856341200000000000000000000000000001dd0d7fbc48dc36d692ad3948a8afc22ab49e771e600c1e5b64de5e01f6b94c3ec06b2c4c59290b15cf69c25580ba964095283d43e1e3c729a9a1d348526a87c"
+  },
+  {
+   "frame": "aa22ac00000000000003c00148667f7f000000000066ff00000000000000000000312c",
+   "packet": "5a5a011168002000000000000c22380b0a0c1a14bc9a785634120000000000000000000000000000a7886e8fda4456ff2a17591927333c70c125be67abe2a22867640adc6029c47fc932fdfed78fa8ad391cca2d470d7d3a5d536ff24a5ca83f81b42d0662284b93"
+  }
+ ],
+ "v3": {
+  "handshake_request": "8370004020000000000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+  "handshake_response": "8370004020010000cc3330d221bfb9b5cc111ee7ca4ff4a62c3dbb2cc44becd096f72d7dace39af80fa60c330787db6eda518f0fbe146f7f69f9e19562f5cc35001b80617ae7e18a",
+  "local_key": "e826787af7bcccc2c37f025e50847cce57766604ed256a2e8875cfe9f134fd4d",
+  "requests": [
+   {
+    "packet_id": 1,
+    "data": "5a5a011168002000000000000c22380b0a0c1a14bc9a78563412000000000000000000000000000065cd8728fc6a5d31e6464235e81fa3b3e10c552981b23022cb71ea0fc54dc25e29ff4bed361a3a2fbe593a9d1a7210359236890bd32205799bdcc6754a5f1f20",
+    "packet": "8370008e206688a606828e0ed4993feb1d55ffd2de38ab2643bc1ccb911422032aabed8f68305265ce13490edb9fc84d513eebdff6e5a45e6ae96696f25419138c7cf14ca694fcaaaa6b3619afdfc0c4f6d710430c7113c0084a2940c4f673849d75f2466e96a101d7a5d19692060db0d35ac509c4262c29e5b84e22ae9b5e9149fc1df5aa1c7ad628b120ed0913c9586ed1039d7211"
+   },
+   {
+    "packet_id": 2,
+    "data": "5a5a011168002000000000000c22380b0a0c1a14bc9a7856341200000000000000000000000000001dd0d7fbc48dc36d692ad3948a8afc22ab49e771e600c1e5b64de5e01f6b94c3ec06b2c4c59290b15cf69c25580ba964095283d43e1e3c729a9a1d348526a87c",
+    "packet": "8370008e2066c478aa28c8c0ddbdccdd7d64abd5b29cc70ee0c5daec33e57d36e3f0d796177371c3a492dc32cfc4f62c632953f40386b19526a0cfb2be768f88647f86f0318663301ee9d635098e88d5bee2f969a48fb4144f2263d0ece0b6374dc2a061134308da3a510bc9d45c639a90b39de5048cc76940020d4d5dc9f0bb79a0f81bc8549bfbbc679167c43ff0404994e91f1608"
+   },
+   {
+    "packet_id": 3,
+    "data": "5a5a011168002000000000000c22380b0a0c1a14bc9a785634120000000000000000000000000000a7886e8fda4456ff2a17591927333c70c125be67abe2a22867640adc6029c47fc932fdfed78fa8ad391cca2d470d7d3a5d536ff24a5ca83f81b42d0662284b93",
+    "packet": "8370008e20666cfcf94dd72411988f18f498c668a74a5183df3b936693a7dbebb08f7c2ce401beb50a14782e94b1d61278942e1db6d7230edddb43bd9d5393c96e07afaa9200f58faa017418c45a78a9c50cb8db42a286fa02ea40c5d8032e2113edd26145ccc3662f5161e64f83c8bd7c8b9f7bc5924692ad350817578a8a31732f83835d45d78aa2d7227aac2c73c89146a5d92d30"
+   }
+  ],
+  "responses": [
+   {
+    "packet": "8370008e206388a606828e0ed4993feb1d55ffd2de38ab2643bc1ccb911422032aabed8f68305265ce13490edb9fc84d513eebdff6e5a45e6ae96696f25419138c7cf14ca694fcaaaa6b3619afdfc0c4f6d710430c7113c0084a2940c4f673849d75f2466e96a101d7a5d19692060db0d35ac509c426a28ae496882dcd68862e0048014403f82b6317420e2109ee3009ef0403ef0fd0",
+    "data": "5a5a011168002000000000000c22380b0a0c1a14bc9a78563412000000000000000000000000000065cd8728fc6a5d31e6464235e81fa3b3e10c552981b23022cb71ea0fc54dc25e29ff4bed361a3a2fbe593a9d1a7210359236890bd32205799bdcc6754a5f1f20"
+   },
+   {
+    "packet": "8370008e2063c478aa28c8c0ddbdccdd7d64abd5b29cc70ee0c5daec33e57d36e3f0d796177371c3a492dc32cfc4f62c632953f40386b19526a0cfb2be768f88647f86f0318663301ee9d635098e88d5bee2f969a48fb4144f2263d0ece0b6374dc2a061134308da3a510bc9d45c639a90b39de5048c99fd21530b1309dcbdae61eb0b56dde03725089211f612c307b034903503a54b",
+    "data": "5a5a011168002000000000000c22380b0a0c1a14bc9a7856341200000000000000000000000000001dd0d7fbc48dc36d692ad3948a8afc22ab49e771e600c1e5b64de5e01f6b94c3ec06b2c4c59290b15cf69c25580ba964095283d43e1e3c729a9a1d348526a87c"
+   },
+   {
+    "packet": "8370008e20636cfcf94dd72411988f18f498c668a74a5183df3b936693a7dbebb08f7c2ce401beb50a14782e94b1d61278942e1db6d7230edddb43bd9d5393c96e07afaa9200f58faa017418c45a78a9c50cb8db42a286fa02ea40c5d8032e2113edd26145ccc3662f5161e64f83c8bd7c8b9f7bc59252d8e164ef5786e191bd3ba5999eba58d7d9171b4e3ab69c8527f07d4ac60b69",
+    "data": "5a5a011168002000000000000c22380b0a0c1a14bc9a785634120000000000000000000000000000a7886e8fda4456ff2a17591927333c70c125be67abe2a22867640adc6029c47fc932fdfed78fa8ad391cca2d470d7d3a5d536ff24a5ca83f81b42d0662284b93"
+   }
+  ]
+ }
+}
