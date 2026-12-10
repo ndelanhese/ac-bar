@@ -700,8 +700,8 @@ impl App {
         });
     }
 
-    /// One harmless local network operation so macOS shows its Local Network alert. Demo mode
-    /// never touches the network.
+    /// One harmless local network operation (an mDNS multicast question, never a connection to a
+    /// device) so macOS shows its Local Network alert. Demo mode never touches the network.
     fn local_network_probe(&self) {
         let (proxy, demo) = (self.proxy.clone(), self.demo);
         self.rt.spawn(async move {
@@ -709,25 +709,15 @@ impl App {
                 tokio::time::sleep(Duration::from_millis(800)).await;
                 Ok(ac_bar::net::ProbeOutcome::Asked)
             } else {
-                let host = tokio::task::spawn_blocking(|| {
-                    load_config_for_setup()
-                        .0
-                        .acs
-                        .iter()
-                        .find_map(|a| match &a.kind {
-                            ac_bar::config::Kind::Midea { host, .. } => host.parse().ok(),
-                            _ => None,
-                        })
+                tokio::task::spawn_blocking(|| {
+                    let sources = ac_bar::net::probe_sources(&ac_bar::net::list_interfaces());
+                    ac_bar::net::local_network_probe(&sources)
                 })
                 .await
-                .unwrap_or(None);
-                let salt = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.subsec_nanos());
-                match ac_bar::net::probe_plan(host, &ac_bar::net::list_interfaces(), salt) {
-                    Some(plan) => ac_bar::net::local_network_probe(plan).await,
-                    None => Err(err_info(ErrorCode::Unreachable, "no_local_network")),
-                }
+                .unwrap_or(Err(ErrorInfo {
+                    code: ErrorCode::Io,
+                    detail: None,
+                }))
             };
             if let Err(e) = &res {
                 log(&format!("probe_error code={e}"));
