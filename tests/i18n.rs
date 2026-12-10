@@ -104,3 +104,11 @@ fn t_substitutes_params() {
     assert_eq!(t(&resolve("en"), "tray.tooltip", &[("count", "2"), ("total", "3")]), "2 of 3 on");
     assert_eq!(t(&resolve("pt-BR"), "tray.tooltip", &[("count", "2"), ("total", "3")]), "2 de 3 ligados");
 }
+
+#[test]
+fn param_values_are_emitted_literally() {
+    let out = t(&resolve("en"), "tray.tooltip", &[("count", "{total}"), ("total", "3")]);
+    assert_eq!(out, "{total} of 3 on");
+    let out = t(&resolve("en"), "tray.tooltip", &[("total", "3"), ("count", "{total}")]);
+    assert_eq!(out, "{total} of 3 on");
+}

@@ -14,15 +14,18 @@
   // dict -> fallback -> key; replaces {name} placeholders.
   function t(key, params) {
     let s = key in dict ? dict[key] : key in fallback ? fallback[key] : key;
+    // Single pass over the template: substituted values are never re-scanned.
     if (params) {
-      for (const name of Object.keys(params)) {
-        s = s.split('{' + name + '}').join(String(params[name]));
-      }
+      s = s.replace(/\{([^{}]*)\}/g, function (m, name) {
+        return Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : m;
+      });
     }
     return s;
   }
 
+  // Invalid (non-number / non-finite) input returns '' rather than throwing or showing 'NaN'.
   function formatTemp(n) {
+    if (typeof n !== 'number' || !Number.isFinite(n)) return '';
     return new Intl.NumberFormat(tag, { maximumFractionDigits: 0 }).format(n) + '°';
   }
 
@@ -33,9 +36,11 @@
   ];
 
   function formatRelativeTime(unixSeconds) {
+    if (typeof unixSeconds !== 'number' || !Number.isFinite(unixSeconds)) return '';
     const diff = Math.round(unixSeconds - Date.now() / 1000); // negative = past
     const abs = Math.abs(diff);
-    if (abs < 45) return t('status.just_now');
+    // Under 45 s, and future timestamps (clock skew), read as "just now".
+    if (diff > 0 || abs < 45) return t('status.just_now');
     const rtf = new Intl.RelativeTimeFormat(tag, { numeric: 'auto' });
     for (const [unit, secs] of UNITS) {
       if (abs >= secs) return rtf.format(Math.round(diff / secs), unit);

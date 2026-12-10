@@ -62,3 +62,28 @@ test('applyDom fills text and attributes', () => {
   assert.equal(b.attrs.title, 'Hello {name}');
   assert.equal(b.attrs.placeholder, 'missing');
 });
+
+test('t: param values are emitted literally, order independent', () => {
+  const i = load();
+  i.init('en', { k: '{a} of {b}' }, {});
+  assert.equal(i.t('k', { a: '{b}', b: '3' }), '{b} of 3');
+  assert.equal(i.t('k', { b: '3', a: '{b}' }), '{b} of 3');
+  assert.equal(i.t('k', { a: '{b}', b: '{a}' }), '{b} of {a}');
+  assert.equal(i.t('k', { a: '1' }), '1 of {b}');
+});
+
+test('format functions: invalid input gives empty string', () => {
+  const i = load();
+  i.init('en', en, en);
+  for (const bad of [NaN, undefined, null, Infinity, -Infinity, '5']) {
+    assert.equal(i.formatTemp(bad), '', `formatTemp(${bad})`);
+    assert.equal(i.formatRelativeTime(bad), '', `formatRelativeTime(${bad})`);
+  }
+});
+
+test('formatRelativeTime: future timestamps clamp to just now', () => {
+  const i = load();
+  i.init('en', en, en);
+  const now = Math.floor(Date.now() / 1000);
+  assert.equal(i.formatRelativeTime(now + 3600), 'just now');
+});

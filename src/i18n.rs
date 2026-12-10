@@ -63,15 +63,39 @@ fn lookup<'a>(dicts: &[&'a Dict], key: &str) -> Option<&'a str> {
     dicts.iter().find_map(|d| d.get(key)).map(String::as_str)
 }
 
+/// Single pass over the template: each `{name}` is replaced once; substituted text is never
+/// re-scanned, unknown placeholders stay as-is.
+fn substitute(template: &str, params: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        match after.find('}').map(|c| (&after[..c], c)) {
+            Some((name, close)) if params.iter().any(|(n, _)| *n == name) => {
+                out.push_str(params.iter().find(|(n, _)| *n == name).map_or("", |(_, v)| v));
+                rest = &after[close + 1..];
+            }
+            _ => {
+                out.push('{');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `t` over explicit dictionaries (`all[0]` is the fallback); `t` goes through this.
+fn t_in(all: &[Dict], locale_idx: usize, key: &str, params: &[(&str, &str)]) -> String {
+    let template = lookup(&[&all[locale_idx], &all[0]], key).unwrap_or(key);
+    substitute(template, params)
+}
+
 /// Translate `key`: locale string, else `en`, else the key itself. `{name}` placeholders
 /// are replaced from `params`.
 pub fn t(locale: &Locale, key: &str, params: &[(&str, &str)]) -> String {
-    let d = dicts();
-    let mut s = lookup(&[&d[index(locale)], &d[0]], key).unwrap_or(key).to_string();
-    for (name, value) in params {
-        s = s.replace(&format!("{{{name}}}"), value);
-    }
-    s
+    t_in(dicts(), index(locale), key, params)
 }
 
 #[cfg(test)]
@@ -85,5 +109,31 @@ mod tests {
         assert_eq!(lookup(&[&a, &b], "k"), Some("pt"));
         assert_eq!(lookup(&[&a, &b], "only_en"), Some("x"));
         assert_eq!(lookup(&[&a, &b], "none"), None);
+    }
+
+    fn dicts2() -> Vec<Dict> {
+        let d = |kv: &[(&str, &str)]| kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Dict>();
+        vec![
+            d(&[("both", "en {a}"), ("only_en", "only en"), ("sw", "{a}-{b}")]),
+            d(&[("both", "pt {a}")]),
+        ]
+    }
+
+    #[test]
+    fn t_in_falls_back_to_en_then_key() {
+        let all = dicts2();
+        assert_eq!(t_in(&all, 1, "both", &[("a", "1")]), "pt 1");
+        assert_eq!(t_in(&all, 1, "only_en", &[]), "only en");
+        assert_eq!(t_in(&all, 1, "nowhere", &[]), "nowhere");
+    }
+
+    #[test]
+    fn substitution_is_single_pass_and_order_independent() {
+        let all = dicts2();
+        let r1 = t_in(&all, 0, "sw", &[("a", "{b}"), ("b", "{a}")]);
+        let r2 = t_in(&all, 0, "sw", &[("b", "{a}"), ("a", "{b}")]);
+        assert_eq!(r1, "{b}-{a}");
+        assert_eq!(r1, r2);
+        assert_eq!(substitute("{x} {x} {y} {", &[("x", "1")]), "1 1 {y} {");
     }
 }
