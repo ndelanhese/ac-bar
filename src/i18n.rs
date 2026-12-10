@@ -54,6 +54,19 @@ pub fn resolve(tag: &str) -> Locale {
     Locale(found.map_or(LOCALES[0].0, |(t, _)| t))
 }
 
+/// `<prefix>_zero` / `_one` / `_other`: the same rule as `summaryText` in ui/logic.js, so the
+/// tray tooltip and the popover header agree (pt-BR CLDR rules put 0 in "one"; an explicit zero
+/// key avoids "0 de 3 ligado"). ponytail: right for en and pt-BR; a language with more plural
+/// categories needs CLDR rules here.
+pub fn count_key(prefix: &str, n: usize) -> String {
+    let cat = match n {
+        0 => "zero",
+        1 => "one",
+        _ => "other",
+    };
+    format!("{prefix}_{cat}")
+}
+
 /// The raw embedded JSON dictionary of `locale` (sent as-is to the UI).
 pub fn dict_json(locale: &Locale) -> &'static str {
     LOCALES[index(locale)].1

@@ -162,7 +162,9 @@
 
   function summaryText(t, locale, on, total) {
     if (!total) return '';
-    return t(pluralKey('app.summary', locale, on), { count: formatCount(locale, on), total: formatCount(locale, total) });
+    // 0 has its own key (pt-BR plural rules put 0 in "one"); same rule as Rust i18n::count_key.
+    const key = on === 0 ? 'app.summary_zero' : pluralKey('app.summary', locale, on);
+    return t(key, { count: formatCount(locale, on), total: formatCount(locale, total) });
   }
 
   // ---------- Setup screen (mirrors src/setup.rs; Rust re-validates everything) ----------

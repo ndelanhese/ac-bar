@@ -63,10 +63,13 @@ test('R14.4 list state distinguishes loading, empty and list', () => {
 test('R14.7 summary uses plural rules and locale digits', () => {
   const t = (k, p) => k + '|' + (p ? p.count + '/' + p.total : '');
   assert.equal(L.summaryText(t, 'en', 1, 3), 'app.summary_one|1/3');
-  assert.equal(L.summaryText(t, 'en', 0, 3), 'app.summary_other|0/3');
+  assert.equal(L.summaryText(t, 'en', 0, 3), 'app.summary_zero|0/3');
   assert.equal(L.summaryText(t, 'en', 2, 3), 'app.summary_other|2/3');
   // pt-BR: CLDR puts 0 and 1 in "one".
-  assert.equal(L.summaryText(t, 'pt-BR', 0, 3), 'app.summary_one|0/3');
+  // Same rule as the tray (Rust i18n::count_key): 0 has its own key in every locale
+  // (pt-BR Intl.PluralRules would say "one": "0 de 3 ligado").
+  assert.equal(L.summaryText(t, 'pt-BR', 0, 3), 'app.summary_zero|0/3');
+  assert.equal(L.summaryText(t, 'pt-BR', 1, 3), 'app.summary_one|1/3');
   assert.equal(L.summaryText(t, 'ar-EG', 2, 3), 'app.summary_other|٢/٣');
   assert.equal(L.summaryText(t, 'en', 0, 0), '');
 });

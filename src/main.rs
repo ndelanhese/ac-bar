@@ -468,9 +468,8 @@ impl App {
         // A bare number next to the icon; nothing when all are off.
         tray.set_title((on > 0).then(|| on.to_string()));
         let tooltip = (!ok.is_empty()).then(|| {
-            let key = if on == 1 { "tray.tooltip_one" } else { "tray.tooltip" };
             let (count, total) = (on.to_string(), ok.len().to_string());
-            i18n::t(&self.locale, key, &[("count", &count), ("total", &total)])
+            i18n::t(&self.locale, &i18n::count_key("tray.tooltip", on), &[("count", &count), ("total", &total)])
         });
         if let Err(e) = tray.set_tooltip(tooltip) {
             log(&format!("tooltip_error {e}"));

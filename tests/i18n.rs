@@ -1,4 +1,4 @@
-use ac_bar::i18n::{resolve, t, Locale};
+use ac_bar::i18n::{count_key, resolve, t, Locale};
 use ac_bar::model::ErrorCode;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -102,15 +102,15 @@ fn missing_key_falls_back_to_en_then_key() {
 
 #[test]
 fn t_substitutes_params() {
-    assert_eq!(t(&resolve("en"), "tray.tooltip", &[("count", "2"), ("total", "3")]), "2 of 3 on");
-    assert_eq!(t(&resolve("pt-BR"), "tray.tooltip", &[("count", "2"), ("total", "3")]), "2 de 3 ligados");
+    assert_eq!(t(&resolve("en"), "tray.tooltip_other", &[("count", "2"), ("total", "3")]), "2 of 3 on");
+    assert_eq!(t(&resolve("pt-BR"), "tray.tooltip_other", &[("count", "2"), ("total", "3")]), "2 de 3 ligados");
 }
 
 #[test]
 fn param_values_are_emitted_literally() {
-    let out = t(&resolve("en"), "tray.tooltip", &[("count", "{total}"), ("total", "3")]);
+    let out = t(&resolve("en"), "tray.tooltip_other", &[("count", "{total}"), ("total", "3")]);
     assert_eq!(out, "{total} of 3 on");
-    let out = t(&resolve("en"), "tray.tooltip", &[("total", "3"), ("count", "{total}")]);
+    let out = t(&resolve("en"), "tray.tooltip_other", &[("total", "3"), ("count", "{total}")]);
     assert_eq!(out, "{total} of 3 on");
 }
 
@@ -217,4 +217,28 @@ fn ui_hint_token_lists_match_rust() {
     // ui/logic.js keeps its own copy of the hint token lists: they must not drift.
     assert_eq!(js_array("HINT_TOKENS"), ac_bar::net::HINT_TOKENS);
     assert_eq!(js_array("PER_KIND_HINT_TOKENS"), ac_bar::net::PER_KIND_HINT_TOKENS);
+}
+
+#[test]
+fn tray_tooltip_and_header_summary_agree_for_zero_one_many() {
+    // One rule on both sides (Rust count_key, JS summaryText): 0 -> _zero, 1 -> _one, else
+    // _other. pt-BR Intl.PluralRules maps 0 to "one" ("0 de 3 ligado"), so 0 has its own key.
+    let cases = [
+        (0, "0 of 3 on", "0 de 3 ligados"),
+        (1, "1 of 3 on", "1 de 3 ligado"),
+        (2, "2 of 3 on", "2 de 3 ligados"),
+    ];
+    for (n, en, pt) in cases {
+        let c = n.to_string();
+        let p = [("count", c.as_str()), ("total", "3")];
+        assert_eq!(t(&resolve("en"), &count_key("tray.tooltip", n), &p), en);
+        assert_eq!(t(&resolve("pt-BR"), &count_key("tray.tooltip", n), &p), pt);
+    }
+    for (loc, m) in both() {
+        for suffix in ["zero", "one", "other"] {
+            let (tray, header) = (format!("tray.tooltip_{suffix}"), format!("app.summary_{suffix}"));
+            assert_eq!(m.get(&tray), m.get(&header), "{loc}: {tray} differs from {header}");
+            assert!(m.contains_key(&tray), "{loc} lacks {tray}");
+        }
+    }
 }
