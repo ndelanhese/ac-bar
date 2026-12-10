@@ -1,14 +1,17 @@
-//! Midea SmartHome cloud client: vectors from msmart-ng (tools/gen_midea_cloud_vectors.py),
-//! response parsing, error mapping, the HTTP flow against wiremock, and the pending-keys slot.
-//! Every account, password, id and key here is synthetic.
+//! Midea cloud client (NetHome Plus default path and SmartHome own-account path): vectors from
+//! msmart-ng (tools/gen_midea_cloud_vectors.py), response parsing, error mapping, the HTTP flow
+//! against wiremock, and the pending-keys slot. Every account, password, id and key here is
+//! synthetic, except msmart-ng's public default accounts, checked against the oracle.
 use ac_bar::midea_cloud::{
-    self, error_for_code, fetch_keys, iam_password, password_hash, sign, udpid, Cloud, Keys,
-    Password, Pending, DETAIL_TOKENS, PENDING_TTL,
+    self, error_for_code, fetch_keys, iam_password, nethome_password_hash, nethome_sign,
+    password_hash, sign, udpid, Cloud, Keys, Login, Password, Pending, DETAIL_TOKENS, PENDING_TTL,
 };
 use ac_bar::model::{ErrorCode, ErrorInfo};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
@@ -19,6 +22,15 @@ const ACCOUNT: &str = "someone@example.com";
 const PASSWORD: &str = "not-a-real-password";
 const DEVICE: u64 = 0x1234_5678_9ABC;
 const LIMIT: Duration = Duration::from_secs(10);
+static PW: LazyLock<Password> = LazyLock::new(|| Password::from(PASSWORD));
+
+/// The user's own SmartHome account (synthetic).
+fn own() -> Login<'static> {
+    Login::Own {
+        account: ACCOUNT,
+        password: &PW,
+    }
+}
 
 fn vectors() -> Value {
     serde_json::from_str(FIXTURE).unwrap()
@@ -133,7 +145,8 @@ fn debug_never_prints_secrets() {
     .unwrap();
     let mut pending = Pending::default();
     pending.put(1, keys.clone(), Instant::now());
-    let all = format!("{pw:?} {keys:?} {req:?} {pending:?}");
+    let login = req.check().unwrap().2;
+    let all = format!("{pw:?} {keys:?} {req:?} {pending:?} {login:?}");
     for secret in ["hunter2", "abab", "cdcd", "private@example.com"] {
         assert!(!all.contains(secret), "{secret} leaked in {all}");
     }
@@ -164,8 +177,10 @@ fn base_req() -> Value {
 
 #[test]
 fn fetch_request_checks_fields() {
-    let ok = req(base_req()).unwrap().check().unwrap();
+    let r = req(base_req()).unwrap();
+    let ok = r.check().unwrap();
     assert_eq!(ok.1, 20015998343868);
+    assert!(matches!(ok.2, Login::Own { .. }));
     let bad = |patch: Value, token: &str| {
         let mut v = base_req();
         for (k, x) in patch.as_object().unwrap() {
@@ -175,7 +190,7 @@ fn fetch_request_checks_fields() {
         assert_eq!(e.code, ErrorCode::Invalid);
         assert_eq!(e.detail.as_deref(), Some(token), "{patch}");
     };
-    bad(json!({"account": "  "}), "midea_cloud_account_missing");
+    bad(json!({"account": "  "}), "midea_cloud_account_missing"); // with a password
     bad(
         json!({"account": "a\nb@example.com"}),
         "midea_cloud_account_missing",
@@ -297,15 +312,7 @@ async fn accept(_: &Keys) -> Result<(), ErrorInfo> {
 }
 
 async fn fetch(s: &MockServer) -> Result<Keys, midea_cloud::FetchError> {
-    fetch_keys(
-        &cloud(s),
-        ACCOUNT,
-        &Password::from(PASSWORD),
-        DEVICE,
-        accept,
-        LIMIT,
-    )
-    .await
+    fetch_keys(&cloud(s), own(), DEVICE, accept, LIMIT).await
 }
 
 #[tokio::test]
@@ -337,16 +344,9 @@ async fn falls_back_to_big_endian_when_the_unit_rejects_the_first_pair() {
             Ok(())
         }
     };
-    let keys = fetch_keys(
-        &cloud(&s),
-        ACCOUNT,
-        &Password::from(PASSWORD),
-        DEVICE,
-        verify,
-        LIMIT,
-    )
-    .await
-    .unwrap();
+    let keys = fetch_keys(&cloud(&s), own(), DEVICE, verify, LIMIT)
+        .await
+        .unwrap();
     assert_eq!(keys.token(), "c3".repeat(64));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
@@ -363,16 +363,9 @@ async fn both_pairs_rejected_by_the_unit_is_keys_rejected() {
             detail: Some("handshake_failed".into()),
         })
     };
-    let e = fetch_keys(
-        &cloud(&s),
-        ACCOUNT,
-        &Password::from(PASSWORD),
-        DEVICE,
-        reject,
-        LIMIT,
-    )
-    .await
-    .unwrap_err();
+    let e = fetch_keys(&cloud(&s), own(), DEVICE, reject, LIMIT)
+        .await
+        .unwrap_err();
     assert_eq!(e.err.detail.as_deref(), Some("midea_cloud_keys_rejected"));
     assert!(!e.lan);
 }
@@ -388,16 +381,9 @@ async fn unit_unreachable_is_a_lan_error_and_stops() {
             detail: Some("connect_timeout".into()),
         })
     };
-    let e = fetch_keys(
-        &cloud(&s),
-        ACCOUNT,
-        &Password::from(PASSWORD),
-        DEVICE,
-        down,
-        LIMIT,
-    )
-    .await
-    .unwrap_err();
+    let e = fetch_keys(&cloud(&s), own(), DEVICE, down, LIMIT)
+        .await
+        .unwrap_err();
     assert!(e.lan);
     assert_eq!(e.err.code, ErrorCode::Unreachable);
     assert_eq!(e.err.detail.as_deref(), Some("connect_timeout"));
@@ -532,16 +518,9 @@ async fn connection_refused_is_unreachable_with_a_hint_token() {
         .unwrap()
         .port();
     let c = Cloud::with_client(&format!("http://127.0.0.1:{port}"), http());
-    let e = fetch_keys(
-        &c,
-        ACCOUNT,
-        &Password::from(PASSWORD),
-        DEVICE,
-        accept,
-        LIMIT,
-    )
-    .await
-    .unwrap_err();
+    let e = fetch_keys(&c, own(), DEVICE, accept, LIMIT)
+        .await
+        .unwrap_err();
     assert_eq!(e.err.code, ErrorCode::Unreachable);
     assert!(!e.lan);
     assert_eq!(e.err.detail.as_deref(), Some("connection_refused"));
@@ -557,8 +536,7 @@ async fn overall_limit_bounds_the_whole_fetch() {
     let t = Instant::now();
     let e = fetch_keys(
         &cloud(&s),
-        ACCOUNT,
-        &Password::from(PASSWORD),
+        own(),
         DEVICE,
         accept,
         Duration::from_millis(300),
@@ -588,6 +566,326 @@ async fn reply_carries_id_and_never_the_keys() {
         err,
         json!({"id": 9, "err": {"code": "unreachable", "detail": "no_route"}, "lan": true})
     );
+}
+
+// ---------- Default path: NetHome Plus with msmart-ng's public accounts ----------
+
+#[test]
+fn public_defaults_match_msmart() {
+    let n = &vectors()["nethome"];
+    assert_eq!(midea_cloud::NETHOME_BASE_URL, s(&n["base_url"]));
+    assert_eq!(midea_cloud::NETHOME_APP_ID, s(&n["app_id"]));
+    assert_eq!(midea_cloud::NETHOME_APP_KEY, s(&n["app_key"]));
+    assert_eq!(midea_cloud::DEFAULT_REGION, s(&n["default_region"]));
+    let want = n["default_accounts"].as_object().unwrap();
+    assert_eq!(midea_cloud::DEFAULT_ACCOUNTS.len(), want.len());
+    for (r, a, p) in midea_cloud::DEFAULT_ACCOUNTS {
+        assert_eq!(want[*r], json!([a, p]), "{r}");
+    }
+}
+
+#[test]
+fn nethome_sign_and_password_match_msmart() {
+    let n = &vectors()["nethome"];
+    for v in n["sign"].as_array().unwrap() {
+        let url = s(&v["url"]);
+        // urlparse(url).path
+        let path = match url.split_once("://") {
+            Some((_, rest)) => &rest[rest.find('/').unwrap()..],
+            None => url,
+        };
+        let fields: BTreeMap<&str, String> = v["body"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(k, x)| (k.as_str(), s(x).to_string()))
+            .collect();
+        assert_eq!(nethome_sign(path, &fields), s(&v["sign"]), "{v}");
+    }
+    for v in n["password"].as_array().unwrap() {
+        let (id, pw) = (s(&v["login_id"]), s(&v["password"]));
+        assert_eq!(nethome_password_hash(id, pw), s(&v["password_hash"]), "{v}");
+    }
+}
+
+#[test]
+fn nethome_envelope_parses_and_maps_codes() {
+    let d = midea_cloud::parse_nethome(br#"{"errorCode":"0","msg":"ok","result":{"a":1}}"#);
+    assert_eq!(d.unwrap(), json!({"a": 1}));
+    let d = midea_cloud::parse_nethome(br#"{"errorCode":0,"result":{"a":2}}"#);
+    assert_eq!(d.unwrap(), json!({"a": 2}));
+    let e = midea_cloud::parse_nethome(br#"{"errorCode":"3201","msg":"echo"}"#).unwrap_err();
+    assert_eq!(e.detail.as_deref(), Some("midea_cloud_device_not_found"));
+    for body in [
+        &br#"{"errorCode":0}"#[..],
+        br#"{"code":0,"data":{}}"#,
+        b"<html>",
+    ] {
+        let e = midea_cloud::parse_nethome(body).unwrap_err();
+        assert_eq!(e.detail.as_deref(), Some("midea_cloud_bad_reply"));
+    }
+}
+
+#[test]
+fn request_without_account_uses_the_default_region() {
+    let v = json!({"id": 1, "host": "192.168.1.50", "device_id": "20015998343868"});
+    let r = req(v.clone()).unwrap();
+    assert!(matches!(r.check().unwrap().2, Login::Default("US")));
+    let mut d = v.clone();
+    d["region"] = json!("de");
+    let d = req(d).unwrap();
+    assert!(matches!(d.check().unwrap().2, Login::Default("DE")));
+    // Empty strings count as "not given" (the UI sends blanks for the closed disclosure).
+    let mut b = v.clone();
+    b["account"] = json!(" ");
+    b["password"] = json!("");
+    let b = req(b).unwrap();
+    assert!(matches!(b.check().unwrap().2, Login::Default("US")));
+    let mut bad = v.clone();
+    bad["region"] = json!("BR");
+    let e = req(bad).unwrap().check().unwrap_err();
+    assert_eq!(e.detail.as_deref(), Some("midea_cloud_region_invalid"));
+    // Account and password go together, as in msmart-ng.
+    let mut a = v.clone();
+    a["account"] = json!(ACCOUNT);
+    let e = req(a).unwrap().check().unwrap_err();
+    assert_eq!(e.detail.as_deref(), Some("midea_cloud_password_missing"));
+    let mut p = v;
+    p["password"] = json!(PASSWORD);
+    let e = req(p).unwrap().check().unwrap_err();
+    assert_eq!(e.detail.as_deref(), Some("midea_cloud_account_missing"));
+}
+
+fn form(r: &Request) -> BTreeMap<String, String> {
+    form_urlencoded::parse(&r.body).into_owned().collect()
+}
+
+/// NetHome requests: a form whose `sign` is the oracle's signature over every other field.
+struct NetSigned;
+impl wiremock::Match for NetSigned {
+    fn matches(&self, r: &Request) -> bool {
+        let mut f = form(r);
+        let Some(sig) = f.remove("sign") else {
+            return false;
+        };
+        let fields: BTreeMap<&str, String> =
+            f.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        f.get("appId").map(String::as_str) == Some("1017")
+            && nethome_sign(r.url.path(), &fields) == sig
+    }
+}
+
+struct FormAt(&'static str, String);
+impl wiremock::Match for FormAt {
+    fn matches(&self, r: &Request) -> bool {
+        form(r).get(self.0) == Some(&self.1)
+    }
+}
+
+/// Records every request's `deviceId` (one per fetch, like msmart-ng's per-process id).
+struct DeviceIds(Arc<Mutex<Vec<String>>>);
+impl wiremock::Match for DeviceIds {
+    fn matches(&self, r: &Request) -> bool {
+        if let Some(d) = form(r).get("deviceId") {
+            self.0.lock().unwrap().push(d.clone());
+        }
+        true
+    }
+}
+
+fn net_ok(result: Value) -> ResponseTemplate {
+    ResponseTemplate::new(200)
+        .set_body_json(json!({"errorCode": "0", "msg": "ok", "result": result}))
+}
+
+fn net_fail(code: i64) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({"errorCode": code.to_string(), "msg": "x"}))
+}
+
+fn net(p: &str) -> wiremock::MockBuilder {
+    Mock::given(method("POST")).and(path(p)).and(NetSigned)
+}
+
+fn default_account(region: &str) -> (&'static str, &'static str) {
+    let (_, a, p) = midea_cloud::DEFAULT_ACCOUNTS
+        .iter()
+        .find(|(r, _, _)| *r == region)
+        .unwrap();
+    (a, p)
+}
+
+async fn net_login_ok(s: &MockServer, region: &str, ids: &Arc<Mutex<Vec<String>>>) {
+    let (account, password) = default_account(region);
+    net("/v1/user/login/id/get")
+        .and(FormAt("loginAccount", account.into()))
+        .and(FormAt("sessionId", String::new()))
+        .and(DeviceIds(ids.clone()))
+        .respond_with(net_ok(json!({"loginId": "dummy-login-id"})))
+        .expect(1)
+        .mount(s)
+        .await;
+    net("/v1/user/login")
+        .and(FormAt("loginAccount", account.into()))
+        .and(FormAt(
+            "password",
+            nethome_password_hash("dummy-login-id", password),
+        ))
+        .and(DeviceIds(ids.clone()))
+        .respond_with(net_ok(json!({"sessionId": "dummy-session"})))
+        .expect(1)
+        .mount(s)
+        .await;
+}
+
+async fn net_token_ok(s: &MockServer, big: bool, t: &str, k: &str, ids: &Arc<Mutex<Vec<String>>>) {
+    let udp = udpid(DEVICE, big).unwrap();
+    net("/v1/iot/secure/getToken")
+        .and(FormAt("udpid", udp.clone()))
+        .and(FormAt("applianceCodes", DEVICE.to_string()))
+        .and(FormAt("sessionId", "dummy-session".into()))
+        .and(DeviceIds(ids.clone()))
+        .respond_with(net_ok(json!({"tokenlist": [token_entry(&udp, t, k)]})))
+        .expect(1)
+        .mount(s)
+        .await;
+}
+
+#[tokio::test]
+async fn default_path_fetches_with_the_public_us_account_and_one_device_id() {
+    let s = MockServer::start().await;
+    let ids = Arc::new(Mutex::new(Vec::new()));
+    net_login_ok(&s, "US", &ids).await;
+    net_token_ok(&s, false, "a1", "b2", &ids).await;
+    let keys = fetch_keys(&cloud(&s), Login::Default("US"), DEVICE, accept, LIMIT)
+        .await
+        .unwrap();
+    assert_eq!(keys.token(), "a1".repeat(64));
+    assert_eq!(keys.key(), "b2".repeat(32));
+    let ids = ids.lock().unwrap();
+    assert!(ids.len() >= 3, "{ids:?}");
+    assert!(ids.iter().all(|d| d == &ids[0] && d.len() == 16), "{ids:?}");
+}
+
+#[tokio::test]
+async fn default_path_uses_the_chosen_region_and_falls_back_to_big_endian() {
+    let s = MockServer::start().await;
+    let ids = Arc::new(Mutex::new(Vec::new()));
+    net_login_ok(&s, "DE", &ids).await;
+    net_token_ok(&s, false, "a1", "b2", &ids).await;
+    net_token_ok(&s, true, "c3", "d4", &ids).await;
+    let verify = async |k: &Keys| {
+        if k.token().starts_with("a1") {
+            Err(ErrorInfo {
+                code: ErrorCode::Auth,
+                detail: Some("handshake_failed".into()),
+            })
+        } else {
+            Ok(())
+        }
+    };
+    let keys = fetch_keys(&cloud(&s), Login::Default("DE"), DEVICE, verify, LIMIT)
+        .await
+        .unwrap();
+    assert_eq!(keys.token(), "c3".repeat(64));
+}
+
+#[tokio::test]
+async fn refused_public_account_is_never_wrong_password() {
+    for code in [3101, 3102] {
+        let s = MockServer::start().await;
+        net("/v1/user/login/id/get")
+            .respond_with(net_ok(json!({"loginId": "dummy-login-id"})))
+            .mount(&s)
+            .await;
+        net("/v1/user/login")
+            .respond_with(net_fail(code))
+            .expect(1)
+            .mount(&s)
+            .await;
+        let e = fetch_keys(&cloud(&s), Login::Default("US"), DEVICE, accept, LIMIT)
+            .await
+            .unwrap_err();
+        assert_eq!(e.err.code, ErrorCode::Remote, "{code}");
+        assert_eq!(
+            e.err.detail.as_deref(),
+            Some("midea_cloud_default_refused"),
+            "{code}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn default_path_device_not_found_and_rate_limit() {
+    let s = MockServer::start().await;
+    let ids = Arc::new(Mutex::new(Vec::new()));
+    net_login_ok(&s, "US", &ids).await;
+    net("/v1/iot/secure/getToken")
+        .respond_with(net_fail(3201))
+        .expect(1)
+        .mount(&s)
+        .await;
+    let e = fetch_keys(&cloud(&s), Login::Default("US"), DEVICE, accept, LIMIT)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        e.err.detail.as_deref(),
+        Some("midea_cloud_device_not_found")
+    );
+
+    let s = MockServer::start().await;
+    net("/v1/user/login/id/get")
+        .respond_with(net_fail(7610))
+        .expect(1)
+        .mount(&s)
+        .await;
+    let e = fetch_keys(&cloud(&s), Login::Default("US"), DEVICE, accept, LIMIT)
+        .await
+        .unwrap_err();
+    assert_eq!(e.err.detail.as_deref(), Some("midea_cloud_rate_limited"));
+}
+
+#[tokio::test]
+async fn default_path_http_errors_are_not_retried() {
+    let s = MockServer::start().await;
+    net("/v1/user/login/id/get")
+        .respond_with(ResponseTemplate::new(502))
+        .expect(1)
+        .mount(&s)
+        .await;
+    let e = fetch_keys(&cloud(&s), Login::Default("US"), DEVICE, accept, LIMIT)
+        .await
+        .unwrap_err();
+    assert_eq!(e.err.detail.as_deref(), Some("midea_cloud_unavailable"));
+}
+
+/// A chunked reply with no Content-Length: the cap must hold while streaming.
+#[tokio::test]
+async fn oversize_chunked_body_without_length_is_refused() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 4096];
+        let _ = sock.read(&mut buf).await;
+        let _ = sock
+            .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+            .await;
+        let chunk = vec![b' '; 16 * 1024];
+        for _ in 0..6 {
+            let _ = sock
+                .write_all(format!("{:x}\r\n", chunk.len()).as_bytes())
+                .await;
+            let _ = sock.write_all(&chunk).await;
+            let _ = sock.write_all(b"\r\n").await;
+        }
+        let _ = sock.write_all(b"0\r\n\r\n").await;
+    });
+    let c = Cloud::with_client(&format!("http://{addr}"), http());
+    let e = fetch_keys(&c, Login::Default("US"), DEVICE, accept, LIMIT)
+        .await
+        .unwrap_err();
+    assert_eq!(e.err.detail.as_deref(), Some("midea_cloud_bad_reply"));
 }
 
 // ---------- Pending slot lifecycle ----------

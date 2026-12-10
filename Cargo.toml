@@ -38,6 +38,8 @@ keyring-core = "1"
 zeroize = "1"
 # Already in Cargo.lock: random nonces for the Midea cloud requests.
 getrandom = "0.4"
+# Already in the tree (reqwest -> url): form bodies of the NetHome Plus cloud (reqwest `form` is off).
+form_urlencoded = "1"
 
 [dev-dependencies]
 tempfile = "3"

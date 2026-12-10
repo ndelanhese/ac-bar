@@ -9,6 +9,7 @@ dependencies = [
  "aes",
  "apple-native-keyring-store",
  "dirs",
+ "form_urlencoded",
  "futures-util",
  "getrandom 0.4.4",
  "hex",

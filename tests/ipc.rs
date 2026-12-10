@@ -349,13 +349,22 @@ fn midea_cloud_fetch_is_strictly_parsed_and_never_logged() {
         !dbg.contains("dummy-pass") && !dbg.contains("someone@"),
         "{dbg}"
     );
-    // Every field is required; nothing else is accepted.
+    // No account: just the unit and the region (optional).
+    for ok in [
+        r#"{"type":"midea_cloud_fetch","id":5,"host":"h","device_id":"1"}"#,
+        r#"{"type":"midea_cloud_fetch","id":5,"host":"h","device_id":"1","region":"DE"}"#,
+    ] {
+        assert!(ipc::parse(ok).is_ok(), "refused: {ok}");
+    }
+    // id, host and device_id are required, types are strict, nothing else is accepted.
     for bad in [
-        r#"{"type":"midea_cloud_fetch","id":4,"host":"h","device_id":"1","account":"a"}"#,
         r#"{"type":"midea_cloud_fetch","host":"h","device_id":"1","account":"a","password":"p"}"#,
         r#"{"type":"midea_cloud_fetch","id":4,"device_id":"1","account":"a","password":"p"}"#,
+        r#"{"type":"midea_cloud_fetch","id":4,"host":"h"}"#,
         r#"{"type":"midea_cloud_fetch","id":4,"host":"h","device_id":1,"account":"a","password":"p"}"#,
-        r#"{"type":"midea_cloud_fetch","id":4,"host":"h","device_id":"1","account":"a","password":"p","region":"US"}"#,
+        r#"{"type":"midea_cloud_fetch","id":4,"host":"h","device_id":"1","region":1}"#,
+        r#"{"type":"midea_cloud_fetch","id":4,"host":"h","device_id":"1","password":5}"#,
+        r#"{"type":"midea_cloud_fetch","id":4,"host":"h","device_id":"1","token":"t"}"#,
         r#"{"type":"midea_cloud_fetch","id":-4,"host":"h","device_id":"1","account":"a","password":"p"}"#,
     ] {
         assert!(ipc::parse(bad).is_err(), "accepted: {bad}");

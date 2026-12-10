@@ -37,6 +37,76 @@
       "iampwd": "e8aa6562baf6e45e3a627d4496c6468708e1b6ccbae69aa6dcb31e51139abb28"
     }
   ],
+  "nethome": {
+    "app_id": "1017",
+    "base_url": "https://mapp.appsmb.com",
+    "app_key": "3742e9e5842d4ad59c2db887e12449f9",
+    "default_region": "US",
+    "default_accounts": {
+      "DE": [
+        "nethome+de@mailinator.com",
+        "password1"
+      ],
+      "KR": [
+        "nethome+sea@mailinator.com",
+        "password1"
+      ],
+      "US": [
+        "nethome+us@mailinator.com",
+        "password1"
+      ]
+    },
+    "sign": [
+      {
+        "url": "https://mapp.appsmb.com/v1/user/login/id/get",
+        "body": {
+          "appId": "1017",
+          "src": "1017",
+          "format": "2",
+          "clientType": "1",
+          "language": "en_US",
+          "deviceId": "0011223344556677",
+          "stamp": "20261210120000",
+          "sessionId": "",
+          "loginAccount": "user+tag@example.com"
+        },
+        "sign": "6396ac486d74f836502eb600499b73d665e8576385d5548c6edaa6325b1cd461"
+      },
+      {
+        "url": "/v1/iot/secure/getToken",
+        "body": {
+          "udpid": "abc",
+          "applianceCodes": "123",
+          "sessionId": "s e+s/s",
+          "b": "1,2",
+          "a": "x&y=z"
+        },
+        "sign": "da87fa9b7148e19785c6a7d09ec78c0e8632845e673abd123db9b44f80789a8f"
+      },
+      {
+        "url": "/v1/user/login",
+        "body": {},
+        "sign": "0a0f9f9459ccf349ba6ba709e05463b881c53fc9ec43512138df1696011f837e"
+      }
+    ],
+    "password": [
+      {
+        "login_id": "0123456789abcdef0123456789abcdef",
+        "password": "correct horse battery staple",
+        "password_hash": "c9dcb16a6996234d5f9637a19a478fdeab3df55daa10f7340e10268e0854da77"
+      },
+      {
+        "login_id": "dummy-login-id",
+        "password": "p@ss:word/123",
+        "password_hash": "05e076281b66ae43a1e40c9890d77211af8eec9cc66fbbf5a0e805c5c09e0642"
+      },
+      {
+        "login_id": "",
+        "password": "x",
+        "password_hash": "52674d4d18f5524691bcfd051d100a02b5c0c32b8e6701c2261f8b93044ad06a"
+      }
+    ]
+  },
   "udpid": [
     {
       "device_id": "20015998343868",

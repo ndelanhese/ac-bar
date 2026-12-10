@@ -822,8 +822,8 @@ impl App {
         });
     }
 
-    /// "Get token and key": sign in to the user's Midea SmartHome account, fetch the unit's token
-    /// and key, confirm them with a handshake, and keep them in the pending slot for Save. The
+    /// "Get token and key": ask the Midea cloud for the unit's token and key (msmart-ng's public
+    /// default account, or the user's own SmartHome account when given), confirm them with a handshake, and keep them in the pending slot for Save. The
     /// reply says only ok or why not. The password lives in `req` and is wiped when it drops.
     fn midea_cloud_fetch(&mut self, req: FetchRequest) {
         let id = req.id;
@@ -847,7 +847,7 @@ impl App {
             } else {
                 match req.check() {
                     Err(err) => Err(FetchError { lan: false, err }),
-                    Ok((host, device_id)) => guarded(async move {
+                    Ok((host, device_id, _)) => guarded(async move {
                         let verify = async move |k: &Keys| {
                             let (token, key) = k.bytes();
                             MideaDriver::new(host, device_id, token, key)
@@ -855,10 +855,16 @@ impl App {
                                 .await
                         };
                         let cloud = midea_cloud::Cloud::default();
+                        // Checked above; `check` borrows `req`, so ask again inside the task.
+                        let Ok((_, _, login)) = req.check() else {
+                            return Err(FetchError {
+                                lan: false,
+                                err: err_info(ErrorCode::Invalid, "config_invalid"),
+                            });
+                        };
                         midea_cloud::fetch_keys(
                             &cloud,
-                            req.account(),
-                            req.password(),
+                            login,
                             device_id,
                             verify,
                             midea_cloud::FETCH_TIMEOUT,
