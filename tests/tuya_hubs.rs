@@ -147,7 +147,7 @@ async fn pagination_is_bounded_when_the_cursor_never_ends() {
         .iter()
         .filter(|r| r.url.path() == DEVICES)
         .count();
-    assert!(calls <= 10, "{calls}");
+    assert_eq!(calls, 2, "stops when the cursor does not move");
 }
 
 #[tokio::test]

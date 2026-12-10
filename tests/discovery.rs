@@ -173,6 +173,8 @@ struct Fake {
     tick: Duration,
     elapsed: Duration,
     recvs: usize,
+    /// The deadline the scan asked for.
+    deadline: Option<Instant>,
 }
 
 impl Transport for Fake {
@@ -185,6 +187,7 @@ impl Transport for Fake {
     }
     fn recv(&mut self, deadline: Instant) -> Option<(Vec<u8>, SocketAddr)> {
         self.recvs += 1;
+        self.deadline = Some(deadline);
         self.elapsed += self.tick;
         if Instant::now() + self.elapsed >= deadline {
             return None;
@@ -249,13 +252,14 @@ fn scan_is_bounded_by_the_window_even_under_a_flood() {
 
 #[test]
 fn window_is_capped() {
-    let mut t = Fake {
-        tick: Duration::from_millis(100),
-        ..Default::default()
-    };
+    let mut t = Fake::default();
+    let start = Instant::now();
     discover_midea(&mut t, Duration::from_secs(600)).unwrap();
-    // 100 ms per recv: a 3 s cap means about 30 calls, never 6000.
-    assert!(t.recvs <= 40, "{}", t.recvs);
+    let asked = t.deadline.unwrap().duration_since(start);
+    assert!(
+        asked <= discovery::WINDOW + Duration::from_millis(100),
+        "{asked:?}"
+    );
 }
 
 #[test]
