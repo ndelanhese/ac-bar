@@ -1,4 +1,20 @@
-.superpowers/
+# Build output
 target/
-.DS_Store
+
+# Local tooling and agent state (never commit)
+.superpowers/
+.impeccable/
+.claude/
+.claude*
+!/CLAUDE.md
 tools/.venv/
+
+# Secrets and local environment
+.env
+.env.*
+*.pem
+*.p12
+*.key
+
+# OS noise
+.DS_Store
