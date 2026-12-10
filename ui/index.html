@@ -56,9 +56,23 @@
       <path d="M12 16v-4.5M12 8h.01"/>
     </symbol>
     <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24">
+      <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/>
+      <circle cx="12" cy="12" r="3"/>
+    </symbol>
+    <symbol id="i-eye-off" viewBox="0 0 24 24">
+      <path d="M3 3l18 18M10.6 5.6A9.6 9.6 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a17 17 0 0 1-2.6 3.4M6.6 6.6C3.9 8.4 2.5 12 2.5 12S6 18.5 12 18.5c1.6 0 3-.4 4.3-1.1M9.9 9.9a3 3 0 0 0 4.2 4.2"/>
+    </symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+    <symbol id="i-remote" viewBox="0 0 24 24">
+      <rect x="7" y="2.5" width="10" height="19" rx="3"/>
+      <path d="M12 6.5h.01M10 11h4M10 14.5h4"/>
+    </symbol>
   </svg>
 
   <main class="popover" id="popover">
+   <div class="view view-main" id="view-main">
     <header class="head">
       <div class="head-text">
         <h1 class="head-title" data-i18n="app.title"></h1>
@@ -76,7 +90,126 @@
         <div class="sk-row"><span class="sk-tile"></span><span class="sk-lines"><span class="sk-line"></span><span class="sk-line short"></span></span><span class="sk-pill"></span></div>
       </div>
       <p class="sr-only" id="loading" data-i18n="status.loading"></p>
+      <div class="empty" id="empty" hidden>
+        <span class="empty-tile"><svg class="icon" aria-hidden="true"><use href="#i-cool"/></svg></span>
+        <p class="empty-title" data-i18n="empty.title"></p>
+        <p class="empty-body" data-i18n="empty.body"></p>
+        <button class="primary-btn" id="empty-setup" type="button"><span data-i18n="empty.action"></span></button>
+      </div>
     </section>
+   </div>
+
+   <form class="view view-setup" id="view-setup" hidden novalidate>
+    <header class="head">
+      <button class="icon-btn" id="setup-back" type="button" data-i18n-aria-label="setup.back" data-i18n-title="setup.back">
+        <svg class="icon" aria-hidden="true"><use href="#i-back"/></svg>
+      </button>
+      <div class="head-text">
+        <h1 class="head-title" id="setup-heading" tabindex="-1" data-i18n="app.settings"></h1>
+        <p class="head-summary" data-i18n="setup.title"></p>
+      </div>
+    </header>
+
+    <div class="setup-body" id="setup-body">
+      <p class="banner" id="setup-banner" role="status" hidden></p>
+      <p class="setup-intro" data-i18n="setup.intro"></p>
+
+      <fieldset class="group">
+        <legend class="group-title" data-i18n="setup.midea.title"></legend>
+        <p class="group-help" data-i18n="setup.midea.help"></p>
+        <div class="group-box">
+          <div class="frow" data-field="midea.host">
+            <label class="f-label" for="f-host" data-i18n="setup.field.host"></label>
+            <input class="f-input" id="f-host" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="64" aria-describedby="f-host-hint f-host-err">
+            <p class="f-hint" id="f-host-hint" data-i18n="setup.hint.host"></p>
+            <p class="f-error" id="f-host-err" hidden></p>
+          </div>
+          <div class="frow" data-field="midea.device_id">
+            <label class="f-label" for="f-device" data-i18n="setup.field.device_id"></label>
+            <input class="f-input" id="f-device" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" maxlength="24" aria-describedby="f-device-hint f-device-err">
+            <p class="f-hint" id="f-device-hint" data-i18n="setup.hint.device_id"></p>
+            <p class="f-error" id="f-device-err" hidden></p>
+          </div>
+          <div class="frow" data-field="midea.token" data-secret="midea_token">
+            <label class="f-label" for="f-token" data-i18n="setup.field.token"></label>
+            <div class="f-wrap">
+              <input class="f-input" id="f-token" type="password" autocomplete="off" spellcheck="false" maxlength="200" aria-describedby="f-token-hint f-token-err">
+              <button class="reveal" type="button" aria-controls="f-token" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-eye"/></svg></button>
+            </div>
+            <p class="f-hint" id="f-token-hint" data-i18n="setup.hint.token"></p>
+            <p class="f-error" id="f-token-err" hidden></p>
+          </div>
+          <div class="frow" data-field="midea.key" data-secret="midea_key">
+            <label class="f-label" for="f-key" data-i18n="setup.field.key"></label>
+            <div class="f-wrap">
+              <input class="f-input" id="f-key" type="password" autocomplete="off" spellcheck="false" maxlength="200" aria-describedby="f-key-hint f-key-err">
+              <button class="reveal" type="button" aria-controls="f-key" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-eye"/></svg></button>
+            </div>
+            <p class="f-hint" id="f-key-hint" data-i18n="setup.hint.key"></p>
+            <p class="f-error" id="f-key-err" hidden></p>
+          </div>
+        </div>
+      </fieldset>
+
+      <fieldset class="group">
+        <legend class="group-title" data-i18n="setup.tuya.title"></legend>
+        <p class="group-help" data-i18n="setup.tuya.help"></p>
+        <div class="group-box">
+          <div class="frow" data-field="tuya.region">
+            <label class="f-label" for="f-region" data-i18n="setup.field.region"></label>
+            <select class="f-input f-select" id="f-region" aria-describedby="f-region-err"></select>
+            <p class="f-error" id="f-region-err" hidden></p>
+          </div>
+          <div class="frow" data-field="tuya.access_id" data-secret="tuya_access_id">
+            <label class="f-label" for="f-access-id" data-i18n="setup.field.access_id"></label>
+            <div class="f-wrap">
+              <input class="f-input" id="f-access-id" type="password" autocomplete="off" spellcheck="false" maxlength="256" aria-describedby="f-access-id-err">
+              <button class="reveal" type="button" aria-controls="f-access-id" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-eye"/></svg></button>
+            </div>
+            <p class="f-error" id="f-access-id-err" hidden></p>
+          </div>
+          <div class="frow" data-field="tuya.access_secret" data-secret="tuya_secret">
+            <label class="f-label" for="f-access-secret" data-i18n="setup.field.access_secret"></label>
+            <div class="f-wrap">
+              <input class="f-input" id="f-access-secret" type="password" autocomplete="off" spellcheck="false" maxlength="256" aria-describedby="f-access-secret-err">
+              <button class="reveal" type="button" aria-controls="f-access-secret" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-eye"/></svg></button>
+            </div>
+            <p class="f-error" id="f-access-secret-err" hidden></p>
+          </div>
+          <div class="frow" data-field="tuya.hub_ids">
+            <label class="f-label" for="f-hubs" data-i18n="setup.field.hub_ids"></label>
+            <input class="f-input" id="f-hubs" type="text" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="300" aria-describedby="f-hubs-hint f-hubs-err">
+            <p class="f-hint" id="f-hubs-hint" data-i18n="setup.hint.hub_ids"></p>
+            <p class="f-error" id="f-hubs-err" hidden></p>
+          </div>
+          <div class="frow remotes-row">
+            <button class="pill-btn load-btn" id="load-remotes" type="button" aria-describedby="remotes-status">
+              <span class="spinner" aria-hidden="true"></span>
+              <svg class="icon" aria-hidden="true"><use href="#i-retry"/></svg>
+              <span data-i18n="setup.load_remotes"></span>
+            </button>
+            <p class="remotes-status" id="remotes-status" role="status" aria-live="polite"></p>
+            <ul class="remotes" id="remotes" data-i18n-aria-label="setup.choose_remotes"></ul>
+          </div>
+        </div>
+      </fieldset>
+
+      <fieldset class="group">
+        <legend class="group-title" data-i18n="setup.rooms.title"></legend>
+        <p class="group-help" data-i18n="setup.rooms.help"></p>
+        <div class="group-box" id="rooms"></div>
+        <p class="group-help rooms-empty" id="rooms-empty" data-i18n="setup.rooms.empty"></p>
+      </fieldset>
+    </div>
+
+    <footer class="setup-foot">
+      <p class="setup-status" id="setup-status" role="status" aria-live="polite"></p>
+      <button class="primary-btn" id="setup-save" type="submit">
+        <span class="spinner" aria-hidden="true"></span>
+        <span data-i18n="setup.save"></span>
+      </button>
+    </footer>
+   </form>
 
     <div class="sr-only" id="live" aria-live="polite"></div>
   </main>
@@ -93,8 +226,9 @@
           <span class="row-temp"></span>
           <svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg>
         </button>
-        <button class="switch" type="button" role="switch" aria-checked="false" data-i18n-aria-label="ac.power.label">
+        <button class="switch" type="button" role="switch" aria-checked="false">
           <span class="switch-thumb"></span>
+          <span class="sr-only power-label" data-i18n="ac.power.label"></span>
         </button>
       </div>
 
@@ -113,7 +247,7 @@
             <button class="step-btn" type="button" data-step="-1" data-i18n-aria-label="ac.temperature.decrease" data-i18n-title="ac.temperature.decrease">
               <svg class="icon" aria-hidden="true"><use href="#i-minus"/></svg>
             </button>
-            <div class="temp" role="spinbutton" tabindex="0" aria-valuemin="16" aria-valuemax="30" data-i18n-aria-label="ac.temperature.label">
+            <div class="temp" role="spinbutton" tabindex="0" data-i18n-aria-label="ac.temperature.label">
               <span class="temp-value"></span>
             </div>
             <button class="step-btn" type="button" data-step="1" data-i18n-aria-label="ac.temperature.increase" data-i18n-title="ac.temperature.increase">
@@ -136,10 +270,7 @@
             <span class="field-label" data-i18n="ac.fan.label"></span>
             <div class="segmented" role="radiogroup" data-i18n-aria-label="ac.fan.label">
               <span class="seg-thumb" aria-hidden="true"></span>
-              <button class="seg" type="button" role="radio" data-fan="auto" data-i18n-title="ac.fan.auto"><span class="seg-label" data-i18n="ac.fan.auto"></span></button>
-              <button class="seg" type="button" role="radio" data-fan="low" data-i18n-title="ac.fan.low"><span class="seg-label" data-i18n="ac.fan.low"></span></button>
-              <button class="seg" type="button" role="radio" data-fan="mid" data-i18n-title="ac.fan.mid"><span class="seg-label" data-i18n="ac.fan.mid"></span></button>
-              <button class="seg" type="button" role="radio" data-fan="high" data-i18n-title="ac.fan.high"><span class="seg-label" data-i18n="ac.fan.high"></span></button>
+              <!-- one .seg per L.FANS value, built by app.js -->
             </div>
           </div>
 
@@ -157,6 +288,7 @@
 
   <script src="i18n.js"></script>
   <script src="logic.js"></script>
+  <script src="setup.js"></script>
   <script src="mock.js"></script>
   <script src="app.js"></script>
 </body>

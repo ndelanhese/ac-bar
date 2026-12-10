@@ -3,7 +3,13 @@
 // Query params:
 //   lang=pt-BR      locale (default: browser language)
 //   pseudo=1        pseudo-locale: every string ~40% longer with accented characters
-//   scenario=       loading | setup | unreachable | fail (commands answer with onError)
+//   scenario=       loading | setup | unreachable | fail (commands answer with onError) |
+//                   empty (no ACs configured: onState([])) | auth (a row with an auth error)
+//   view=setup      open the setup screen at load
+//   config=fresh    setup: nothing configured, no secrets saved (default: configured, saved)
+//   remotes=        slow | fail | auth | none  (Load remotes reply)
+//   save=           fail (token_length) | keychain (no_storage_access) | slow
+//   banner=         demo | config | keychain  (setup banner)
 // window.__mock.sent holds every message the UI posted (for counting debounced commands).
 (function () {
   if (window.ipc) return;
@@ -23,6 +29,37 @@
   ];
   if (scenario === 'setup') devices[2].state = { err: { code: 'setup_needed', detail: 'no_driver' } };
   if (scenario === 'unreachable') devices[0].state = { err: { code: 'unreachable', detail: 'timeout' } };
+  if (scenario === 'auth') devices[1].state = { err: { code: 'auth', detail: '1010' } };
+  if (scenario === 'empty') devices.length = 0;
+
+  const fresh = params.get('config') === 'fresh';
+  const REGIONS = [
+    ['us_west', 'https://openapi.tuyaus.com'], ['us_east', 'https://openapi-ueaz.tuyaus.com'],
+    ['eu_central', 'https://openapi.tuyaeu.com'], ['eu_west', 'https://openapi-weaz.tuyaeu.com'],
+    ['china', 'https://openapi.tuyacn.com'], ['india', 'https://openapi.tuyain.com'],
+    ['singapore', 'https://openapi-sg.iotbing.com'],
+  ].map(function (r) { return { id: r[0], url: r[1] }; });
+  const setupView = {
+    config: fresh
+      ? { tuya_base_url: 'https://openapi.tuyaus.com', midea: null, tuya: [] }
+      : {
+          tuya_base_url: 'https://openapi.tuyaus.com',
+          midea: { name: 'Living room', host: '192.168.1.50', device_id: '151732605164864' },
+          tuya: [
+            { name: 'Bedroom', hub_id: 'eb1a2b3c4d5e6f7a8b9c', remote_id: 'rm-philco' },
+            { name: 'Office', hub_id: 'eb1a2b3c4d5e6f7a8b9c', remote_id: 'rm-samsung' },
+          ],
+        },
+    secrets: fresh
+      ? { midea_token: false, midea_key: false, tuya_access_id: false, tuya_secret: false }
+      : { midea_token: true, midea_key: true, tuya_access_id: true, tuya_secret: true },
+    regions: REGIONS,
+    config_error: params.get('banner') === 'config' ? 'config_parse' : null,
+    keychain_error: params.get('banner') === 'keychain' ? { code: 'setup_needed', detail: 'no_storage_access' } : null,
+    demo: params.get('banner') === 'demo',
+  };
+  const remotesMode = params.get('remotes') || '';
+  const saveMode = params.get('save') || '';
 
   const ACCENTS = { a: 'á', e: 'é', i: 'î', o: 'ö', u: 'ü', c: 'ç', n: 'ñ', s: 'š', A: 'Å', E: 'É', O: 'Ø' };
   // Accents every vowel-ish letter and pads by ~40% (placeholders like {time} are kept intact).
@@ -65,12 +102,38 @@
         if (scenario === 'loading') return; // stay on the skeleton
         reply(function () { window.acbar.onState(clone(devices)); }, first ? 500 : 250);
       });
+    } else if (msg.type === 'setup_get') {
+      reply(function () { window.acbar.onSetup(clone(setupView)); }, 120);
+    } else if (msg.type === 'setup_load_remotes') {
+      reply(function () {
+        if (remotesMode === 'fail') return window.acbar.onRemotes({ err: { code: 'unreachable', detail: 'timeout' } });
+        if (remotesMode === 'auth') return window.acbar.onRemotes({ err: { code: 'auth', detail: '1004' } });
+        if (remotesMode === 'none') return window.acbar.onRemotes({ ok: [] });
+        const hubs = msg.hub_ids;
+        const list = [
+          { hub_id: hubs[0], id: 'rm-philco', name: 'Philco AC' },
+          { hub_id: hubs[0], id: 'rm-samsung', name: 'Samsung AC' },
+          { hub_id: hubs[hubs.length - 1], id: 'rm-tv', name: 'Living room TV' },
+        ];
+        window.acbar.onRemotes({ ok: list });
+      }, remotesMode === 'slow' ? 60000 : 900);
+    } else if (msg.type === 'setup_save') {
+      reply(function () {
+        if (saveMode === 'fail') return window.acbar.onSetupResult({ err: { code: 'invalid', detail: 'token_length' } });
+        if (saveMode === 'keychain') return window.acbar.onSetupResult({ err: { code: 'setup_needed', detail: 'no_storage_access' } });
+        if (msg.midea) setupView.config.midea = msg.midea;
+        setupView.config.tuya = msg.tuya;
+        Object.keys(msg.secrets).forEach(function (k) { setupView.secrets[k] = true; });
+        window.acbar.onSetupResult({ ok: true });
+      }, saveMode === 'slow' ? 60000 : 700);
+    } else if (msg.type === 'hide') {
+      window.acbar.onHide();
     } else if (msg.type === 'command') {
       const d = devices.find(function (x) { return x.id === msg.ac; });
       reply(function () {
+        // Like the host: a failed command gets onError only (no onState after it).
         if (scenario === 'fail' || !d || !d.state.ok) {
           window.acbar.onError(msg.ac, { code: scenario === 'fail' ? 'remote' : 'unreachable' });
-          window.acbar.onState(clone(devices));
           return;
         }
         const s = window.acbarLogic.applyCommand(d.state.ok, msg.cmd);
@@ -82,6 +145,11 @@
   }
 
   window.__mock = { sent: [], devices: devices };
+  if (params.get('view') === 'setup') {
+    window.addEventListener('load', function () {
+      setTimeout(function () { document.getElementById('settings').click(); }, 700);
+    });
+  }
   window.ipc = {
     postMessage: function (raw) {
       const msg = JSON.parse(raw);

@@ -6,21 +6,26 @@ Run the JS tests (Node 20+, no dependencies): `node --test tests/js/*.test.mjs`
 
 | File | Role |
 |---|---|
-| `index.html` | Markup, inline SVG icon sprite, card `<template>`. Script order: `i18n.js`, `logic.js`, `mock.js`, `app.js`. |
+| `index.html` | Markup, inline SVG icon sprite, card `<template>`. Script order: `i18n.js`, `logic.js`, `setup.js`, `mock.js`, `app.js`. |
 | `app.css` | Tokens (top of file) and components. |
 | `i18n.js` | `window.i18n` (Task 6). |
 | `logic.js` | Pure logic (`window.acbarLogic`): clamp, per-AC temperature debounce, optimistic apply, overlay, row variants. Unit tested. |
-| `app.js` | DOM controller, defines `window.acbar`. |
+| `setup.js` | Setup screen controller (`window.acbarSetup.create`), the second view of the popover. |
+| `app.js` | DOM controller, defines `window.acbar`, switches between the list and setup views. |
 | `mock.js` | Fake host for a plain browser. Strict no-op when `window.ipc` exists (inside wry). |
 
 The app (`src/main.rs`) embeds all of them except `mock.js` and serves them from `acbar://localhost/` with a restrictive CSP; `mock.js` gets a 404 there.
 
 ## Host contract
 
-- JS posts `{type:"get_state"}` once on load. The host answers with `onInit({locale, dict, fallbackDict})` and `onState(views)`, in any order (both are order-agnostic; a skeleton shows until the first `onState`).
+- JS posts `{type:"get_state"}` once on load. The host answers with `onInit({locale, dict, fallbackDict, solidSurface})` and `onState(views)`, in any order (both are order-agnostic; a skeleton shows until the first `onState`).
 - `onError(acId, errorInfo)` shows an inline notice with retry (posts `get_state`) on that AC's card and rolls the card back to the last `onState` value (drops the optimistic edit). A following `onState` is not required.
 - `window.acbar.onShow()` (required): the host calls it each time the window is shown; replays the entrance and posts `get_state`.
 - JS posts `{type:"resize", height}` (integer CSS px, once per animation frame at most, only when it changes) with the popover's natural content height; the host clamps it to 200..=min(700, screen - 80) and resizes the window (width stays 340). The popover is capped at `100vh` with a scrolling list, so the value is `popover.offsetHeight - list.clientHeight + list.scrollHeight`, observed on the popover and on every card.
+- `window.acbar.onHide()` (required): the host calls it each time it hides the window (blur, Esc, `hide`). It flushes a pending temperature and stops the 30 s "sent X ago" refresh (restarted by `onShow`).
+- `window.acbar.setSolidSurface(bool)`: the host turns on the opaque surface (`html.solid`) when native vibrancy failed or macOS "Reduce transparency" is on (WKWebView may not report `prefers-reduced-transparency`). Also carried as `onInit.solidSurface`.
+- `onState([])` (no ACs configured) shows an empty state whose button opens setup. Inline errors from `onError` clear when a `get_state` sent after the error returns a healthy row. `auth` and `setup_needed` errors offer "Open Settings" instead of "Try again".
+- Setup (gear button, setup-needed/auth row action, empty state): JS posts `{type:"setup_get"}` and the host answers `onSetup({config:{tuya_base_url, midea:{name,host,device_id}|null, tuya:[{name,hub_id,remote_id}]}, secrets:{midea_token,midea_key,tuya_access_id,tuya_secret: bool}, regions:[{id,url}], config_error, keychain_error, demo})`. "Load remotes" posts `{type:"setup_load_remotes", base_url, hub_ids, access_id?, access_secret?}` -> `onRemotes({ok:[{hub_id,id,name}]} | {err})`. Save posts `{type:"setup_save", tuya_base_url, midea?, tuya:[...], secrets:{only typed ones}}` -> `onSetupResult({ok:true} | {err})`; on success the host rebuilds the service and pushes `onState`. Secret values only travel JS -> host; blank secret fields mean "keep the saved one". Error `detail` tokens map to `error.detail.<token>`.
 - `Esc` plays a 180 ms exit, then posts `{type:"hide"}`.
 - Temperature: optimistic and debounced 400 ms per AC; one `set_temp` with the final value. Values not yet sent override `temp_c` in incoming `onState` (same semantics as the Service overlay).
 - Size: 340 px wide. Measured popover height with 3 ACs (Chromium): 234 px collapsed, 528 px with a Tuya card expanded, 642 px tallest in pt-BR (Tuya expanded + an unreachable notice), 674 px with the +40% pseudo-locale. The list scrolls inside `100vh` if the window is shorter.
@@ -32,7 +37,7 @@ python3 -m http.server 8765   # from the repo root
 open "http://127.0.0.1:8765/ui/index.html?lang=pt-BR"
 ```
 
-Params: `lang=en|pt-BR`, `pseudo=1` (strings ~40% longer, accented), `scenario=loading|setup|unreachable|fail`. `window.__mock.sent` lists every posted message.
+Params: `lang=en|pt-BR`, `pseudo=1` (strings ~40% longer, accented), `scenario=loading|setup|unreachable|fail|empty|auth`, `view=setup`, `config=fresh`, `remotes=slow|fail|auth|none`, `save=fail|keychain|slow`, `banner=demo|config|keychain` (see the header of `mock.js`). `window.__mock.sent` lists every posted message.
 
 ## Design decisions
 

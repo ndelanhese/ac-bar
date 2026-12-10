@@ -1,7 +1,8 @@
 // Popover controller: renders AcView[] from the host and posts IPC messages back.
-// Host -> JS: window.acbar.onInit / onState / onError / onShow (called on every show).
-// JS -> host: window.ipc.postMessage(JSON.stringify(msg)); get_state, command, open_settings,
-// hide, resize (natural content height, see ui/README.md).
+// Host -> JS: window.acbar.onInit / onState / onError / onShow (every show) / onHide (every
+// hide) / setSolidSurface, plus the setup replies onSetup / onRemotes / onSetupResult.
+// JS -> host: window.ipc.postMessage(JSON.stringify(msg)); get_state, command, hide, resize
+// (natural content height, see ui/README.md) and the setup_* messages (ui/setup.js).
 (function () {
   const L = window.acbarLogic;
   const t = window.i18n.t;
@@ -14,26 +15,38 @@
     summary: document.getElementById('summary'),
     live: document.getElementById('live'),
     tpl: document.getElementById('card-tpl'),
+    empty: document.getElementById('empty'),
+    viewMain: document.getElementById('view-main'),
+    viewSetup: document.getElementById('view-setup'),
+    setupBody: document.getElementById('setup-body'),
+    settings: document.getElementById('settings'),
   };
 
   let hostViews = null; // null = still loading; holds optimistic edits on top of host data
   let confirmed = {}; // acId -> last view as sent by the host (rollback target on onError)
   let openId = null;
-  const errors = {}; // acId -> ErrorInfo from onError (inline notice)
+  let errors = {}; // acId -> { err, seq } from onError (inline notice)
+  let stateSeq = 0; // get_state messages sent; a later healthy row clears an inline error
+  let view = 'main';
+  let ticker = null;
   const cards = new Map(); // acId -> card element
   const shownTemp = {}; // acId -> last rendered temperature (for roll direction)
 
   function post(msg) {
+    if (msg.type === 'get_state') stateSeq++;
     if (window.ipc) window.ipc.postMessage(JSON.stringify(msg));
   }
 
-  // The host sizes the window to the content. The popover is capped at 100vh and the list
-  // scrolls, so report the natural height (what the list hides added back), not the box.
+  // The host sizes the window to the content. The popover is capped at 100vh and the active
+  // view's scroller scrolls, so report the natural height (what it hides added back).
   const heights = L.createHeightReporter(post);
-  const sizeObserver = new ResizeObserver(function () {
-    heights.report(els.popover.offsetHeight - els.list.clientHeight + els.list.scrollHeight);
-  });
+  function measure() {
+    const sc = view === 'setup' ? els.setupBody : els.list;
+    heights.report(els.popover.offsetHeight - sc.clientHeight + sc.scrollHeight);
+  }
+  const sizeObserver = new ResizeObserver(measure);
   sizeObserver.observe(els.popover);
+  Array.prototype.forEach.call(els.setupBody.children, function (c) { sizeObserver.observe(c); });
 
   const debouncer = L.createTempDebouncer(function (ac, value) {
     // Fold the sent value into the host copy so the number does not snap back before the reply.
@@ -105,10 +118,31 @@
 
   function createCard(id) {
     const card = els.tpl.content.firstElementChild.cloneNode(true);
-    window.i18n.applyDom(card);
     const panelId = 'panel-' + id;
     q(card, '.panel').id = panelId;
     q(card, '.row-main').setAttribute('aria-controls', panelId);
+    // The switch reads "<room> Power", so every room's switch is distinct.
+    q(card, '.row-name').id = 'name-' + id;
+    q(card, '.power-label').id = 'power-' + id;
+    q(card, '.switch').setAttribute('aria-labelledby', 'name-' + id + ' power-' + id);
+    const spin = q(card, '.temp');
+    spin.setAttribute('aria-valuemin', String(L.MIN_TEMP));
+    spin.setAttribute('aria-valuemax', String(L.MAX_TEMP));
+    const seg = q(card, '.segmented');
+    L.FANS.forEach(function (f) {
+      const b = document.createElement('button');
+      b.className = 'seg';
+      b.type = 'button';
+      b.setAttribute('role', 'radio');
+      b.dataset.fan = f;
+      b.setAttribute('data-i18n-title', 'ac.fan.' + f);
+      const label = document.createElement('span');
+      label.className = 'seg-label';
+      label.setAttribute('data-i18n', 'ac.fan.' + f);
+      b.appendChild(label);
+      seg.appendChild(b);
+    });
+    window.i18n.applyDom(card);
 
     q(card, '.row-main').addEventListener('click', function () {
       if (card.dataset.variant === 'ok') toggleOpen(id);
@@ -131,7 +165,7 @@
     wireRadioGroup(q(card, '.segmented'), 'data-fan', function (f) { sendNow(id, { set_fan: f }); });
     q(card, '.notice-action').addEventListener('click', function () {
       if (card.dataset.action === 'settings') {
-        post({ type: 'open_settings' });
+        openSetup();
       } else {
         delete errors[id];
         render();
@@ -151,7 +185,7 @@
     const variant = L.rowVariant(v);
     const s = v.state.ok;
     const open = variant === 'ok' && openId === v.id;
-    const inlineErr = errors[v.id];
+    const inlineErr = errors[v.id] && errors[v.id].err;
 
     card.dataset.variant = variant;
     card.dataset.mode = s ? s.mode : '';
@@ -186,7 +220,7 @@
     const notice = q(card, '.notice');
     notice.hidden = !err;
     if (err) {
-      const isSetup = err.code === 'setup_needed';
+      const isSetup = L.errorAction(err) === 'settings';
       card.dataset.action = isSetup ? 'settings' : 'retry';
       setText(q(card, '.notice-text'), t(L.errorKey(err)));
       const action = isSetup ? t('app.open_settings') : t('status.retry');
@@ -223,8 +257,7 @@
       b.setAttribute('aria-checked', String(on));
       b.tabIndex = on ? 0 : -1;
     });
-    const fans = ['auto', 'low', 'mid', 'high'];
-    q(card, '.segmented').style.setProperty('--i', String(Math.max(0, fans.indexOf(s.fan))));
+    q(card, '.segmented').style.setProperty('--i', String(Math.max(0, L.FANS.indexOf(s.fan))));
     card.querySelectorAll('.seg').forEach(function (b) {
       const on = b.dataset.fan === s.fan;
       b.setAttribute('aria-checked', String(on));
@@ -240,9 +273,11 @@
   }
 
   function render() {
-    const loading = hostViews === null;
+    const state = L.listState(hostViews);
+    const loading = state === 'loading';
     els.skeleton.hidden = !loading;
     els.loading.hidden = !loading;
+    els.empty.hidden = state !== 'empty';
     els.list.setAttribute('aria-busy', String(loading));
     if (loading) return;
 
@@ -272,7 +307,54 @@
 
     const ok = views.filter(function (v) { return v.state.ok; });
     const on = ok.filter(function (v) { return v.state.ok.power; }).length;
-    setText(els.summary, ok.length ? t(on === 1 ? 'tray.tooltip_one' : 'tray.tooltip', { count: on, total: ok.length }) : '');
+    setText(els.summary, L.summaryText(t, document.documentElement.lang || 'en', on, ok.length));
+  }
+
+  // ---------- Views: list <-> setup (enter and leave along the same path) ----------
+
+  const setup = window.acbarSetup.create({
+    post: post,
+    measure: function () { requestAnimationFrame(measure); },
+    onSaved: function (text) {
+      announce(text);
+      // The host rebuilds the service and pushes onState; show the list again.
+      setTimeout(closeSetup, 700);
+    },
+  });
+
+  function showView(next) {
+    if (view === next) return;
+    view = next;
+    const enter = next === 'setup' ? els.viewSetup : els.viewMain;
+    const leave = next === 'setup' ? els.viewMain : els.viewSetup;
+    leave.hidden = true;
+    enter.hidden = false;
+    enter.classList.remove('enter-fwd', 'enter-back');
+    void enter.offsetWidth;
+    enter.classList.add(next === 'setup' ? 'enter-fwd' : 'enter-back');
+    measure();
+  }
+
+  function openSetup() {
+    showView('setup');
+    setup.open();
+    document.getElementById('setup-heading').focus();
+  }
+
+  function closeSetup() {
+    if (view !== 'setup') return;
+    showView('main');
+    els.settings.focus();
+    post({ type: 'get_state' });
+  }
+
+  // "sent 3 minutes ago" stays honest while the popover is open (stopped while hidden).
+  function startTicker() {
+    if (ticker === null) ticker = setInterval(function () { if (hostViews) render(); }, 30000);
+  }
+  function stopTicker() {
+    if (ticker !== null) clearInterval(ticker);
+    ticker = null;
   }
 
   // ---------- Popover lifecycle ----------
@@ -307,14 +389,10 @@
       hide();
     }
   });
-  document.getElementById('settings').addEventListener('click', function () {
-    post({ type: 'open_settings' });
-  });
-
-  // "sent 3 minutes ago" stays honest while the popover is open.
-  setInterval(function () {
-    if (hostViews) render();
-  }, 30000);
+  els.settings.addEventListener('click', openSetup);
+  document.getElementById('empty-setup').addEventListener('click', openSetup);
+  document.getElementById('setup-back').addEventListener('click', closeSetup);
+  startTicker();
 
   window.acbar = {
     onInit: function (payload) {
@@ -322,16 +400,23 @@
       window.i18n.init(p.locale, p.dict, p.fallbackDict);
       document.documentElement.lang = p.locale || 'en';
       window.i18n.applyDom(document);
+      window.acbar.setSolidSurface(!!p.solidSurface);
+      setup.relabel();
       render();
+    },
+    // Vibrancy failed or "Reduce transparency" is on: use the opaque surface.
+    setSolidSurface: function (on) {
+      document.documentElement.classList.toggle('solid', !!on);
     },
     onState: function (views) {
       hostViews = Array.isArray(views) ? views : [];
+      errors = L.clearResolvedErrors(errors, hostViews, stateSeq);
       confirmed = {};
       hostViews.forEach(function (v) { confirmed[v.id] = JSON.stringify(v); });
       render();
     },
     onError: function (acId, err) {
-      errors[acId] = err || {};
+      errors[acId] = { err: err || {}, seq: stateSeq };
       // The command was rejected: drop the optimistic edit and show the last host state again.
       const i = hostViews ? hostViews.findIndex(function (v) { return v.id === acId; }) : -1;
       if (i >= 0 && confirmed[acId]) hostViews[i] = JSON.parse(confirmed[acId]);
@@ -341,8 +426,18 @@
     // The host calls this each time it shows the window.
     onShow: function () {
       playEntrance();
+      startTicker();
       post({ type: 'get_state' });
     },
+    // The host calls this each time it hides the window (Esc, blur, hide message). A
+    // pending temperature is sent now rather than left to a timer in a hidden WebView.
+    onHide: function () {
+      debouncer.flush();
+      stopTicker();
+    },
+    onSetup: function (v) { setup.onSetup(v); },
+    onRemotes: function (r) { setup.onRemotes(r); },
+    onSetupResult: function (r) { setup.onSetupResult(r); },
   };
 
   window.i18n.applyDom(document);
