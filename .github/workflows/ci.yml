@@ -46,7 +46,18 @@ jobs:
       - name: UI tests
         run: node --test tests/js/*.test.mjs
 
-      - name: Bundle smoke
+      - name: Workflow lint
         run: |
-          scripts/bundle.sh
+          if command -v actionlint >/dev/null; then
+            actionlint
+          else
+            # No actionlint on the runner image: at least make sure every workflow parses.
+            ruby -ryaml -e 'ARGV.each { |f| YAML.load_file(f) }' .github/workflows/*.yml
+          fi
+
+      - name: Bundle and DMG smoke (host arch)
+        run: |
+          TARGETS="$(uname -m | sed 's/arm64/aarch64/')-apple-darwin" scripts/make-dmg.sh
           plutil -lint target/bundle/ac-bar.app/Contents/Info.plist
+          codesign --verify --strict --deep target/bundle/ac-bar.app
+          AC_BAR_EXIT_AFTER_MS=3000 target/bundle/ac-bar.app/Contents/MacOS/ac-bar --demo
