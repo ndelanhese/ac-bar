@@ -1,0 +1,649 @@
+//! Midea SmartHome cloud client: vectors from msmart-ng (tools/gen_midea_cloud_vectors.py),
+//! response parsing, error mapping, the HTTP flow against wiremock, and the pending-keys slot.
+//! Every account, password, id and key here is synthetic.
+use ac_bar::midea_cloud::{
+    self, error_for_code, fetch_keys, iam_password, password_hash, sign, udpid, Cloud, Keys,
+    Password, Pending, DETAIL_TOKENS, PENDING_TTL,
+};
+use ac_bar::model::{ErrorCode, ErrorInfo};
+use serde_json::{json, Value};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use wiremock::matchers::{method, path, query_param};
+use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+const FIXTURE: &str = include_str!("fixtures/midea_cloud_vectors.json");
+const PROXY: &str = "/mas/v5/app/proxy";
+const ACCOUNT: &str = "someone@example.com";
+const PASSWORD: &str = "not-a-real-password";
+const DEVICE: u64 = 0x1234_5678_9ABC;
+const LIMIT: Duration = Duration::from_secs(10);
+
+fn vectors() -> Value {
+    serde_json::from_str(FIXTURE).unwrap()
+}
+
+fn s(v: &Value) -> &str {
+    v.as_str().unwrap()
+}
+
+// ---------- Vectors (byte-for-byte with msmart-ng) ----------
+
+#[test]
+fn sign_matches_msmart() {
+    for v in vectors()["sign"].as_array().unwrap() {
+        assert_eq!(sign(s(&v["data"]), s(&v["random"])), s(&v["sign"]), "{v}");
+    }
+}
+
+#[test]
+fn password_hashes_match_msmart() {
+    for v in vectors()["password"].as_array().unwrap() {
+        let (id, pw) = (s(&v["login_id"]), s(&v["password"]));
+        assert_eq!(password_hash(id, pw), s(&v["password_hash"]), "{v}");
+        assert_eq!(iam_password(id, pw), s(&v["iampwd"]), "{v}");
+    }
+}
+
+#[test]
+fn udpid_matches_msmart_for_both_byte_orders() {
+    for v in vectors()["udpid"].as_array().unwrap() {
+        let id: u64 = s(&v["device_id"]).parse().unwrap();
+        assert_eq!(udpid(id, false).as_deref(), Some(s(&v["little"])), "{v}");
+        assert_eq!(udpid(id, true).as_deref(), Some(s(&v["big"])), "{v}");
+    }
+}
+
+#[test]
+fn udpid_refuses_ids_wider_than_six_bytes() {
+    assert_eq!(udpid(1 << 48, false), None);
+    assert_eq!(udpid(u64::MAX, true), None);
+}
+
+// ---------- Response parsing and error mapping ----------
+
+#[test]
+fn envelope_accepts_numeric_and_string_code_zero() {
+    let d = midea_cloud::parse_envelope(br#"{"code":0,"msg":"ok","data":{"a":1}}"#).unwrap();
+    assert_eq!(d, json!({"a": 1}));
+    let d = midea_cloud::parse_envelope(br#"{"code":"0","msg":"ok","data":{"a":2}}"#).unwrap();
+    assert_eq!(d, json!({"a": 2}));
+}
+
+#[test]
+fn envelope_maps_cloud_codes_and_never_copies_msg() {
+    let e = midea_cloud::parse_envelope(br#"{"code":"3101","msg":"secret-ish text"}"#).unwrap_err();
+    assert_eq!(e.detail.as_deref(), Some("midea_cloud_wrong_password"));
+    assert!(!format!("{e:?}").contains("secret-ish"));
+    let e = midea_cloud::parse_envelope(br#"{"code":3102,"msg":"x"}"#).unwrap_err();
+    assert_eq!(e.detail.as_deref(), Some("midea_cloud_unknown_account"));
+}
+
+#[test]
+fn malformed_envelopes_are_bad_reply() {
+    for body in [
+        &b"not json"[..],
+        br#"{"msg":"no code"}"#,
+        br#"{"code":"zero"}"#,
+        br#"{"code":0}"#,
+        br#"[]"#,
+    ] {
+        let e = midea_cloud::parse_envelope(body).unwrap_err();
+        assert_eq!(
+            e.detail.as_deref(),
+            Some("midea_cloud_bad_reply"),
+            "{}",
+            String::from_utf8_lossy(body)
+        );
+    }
+}
+
+#[test]
+fn error_codes_map_to_typed_tokens() {
+    let cases: &[(i64, ErrorCode, &str)] = &[
+        (3101, ErrorCode::Auth, "midea_cloud_wrong_password"),
+        (3102, ErrorCode::Auth, "midea_cloud_unknown_account"),
+        (3201, ErrorCode::Remote, "midea_cloud_device_not_found"),
+        (7610, ErrorCode::Remote, "midea_cloud_rate_limited"),
+        (65027, ErrorCode::Remote, "midea_cloud_rate_limited"),
+        (9999, ErrorCode::Remote, "midea_cloud_unavailable"),
+        (3004, ErrorCode::Remote, "midea_cloud_error"),
+        (3301, ErrorCode::Remote, "midea_cloud_error"),
+        (123456, ErrorCode::Remote, "midea_cloud_error"),
+    ];
+    for (code, want_code, token) in cases {
+        let e = error_for_code(*code);
+        assert_eq!(e.code, *want_code, "{code}");
+        assert_eq!(e.detail.as_deref(), Some(*token), "{code}");
+        assert!(DETAIL_TOKENS.contains(token), "{token} not listed");
+    }
+}
+
+// ---------- Secret redaction ----------
+
+#[test]
+fn debug_never_prints_secrets() {
+    let pw = Password::from("hunter2-dummy");
+    let keys = Keys::new(&"ab".repeat(64), &"cd".repeat(32)).unwrap();
+    let req: midea_cloud::FetchRequest = serde_json::from_value(json!({
+        "id": 1, "host": "192.168.1.50", "device_id": "20015998343868",
+        "account": "private@example.com", "password": "hunter2-dummy",
+    }))
+    .unwrap();
+    let mut pending = Pending::default();
+    pending.put(1, keys.clone(), Instant::now());
+    let all = format!("{pw:?} {keys:?} {req:?} {pending:?}");
+    for secret in ["hunter2", "abab", "cdcd", "private@example.com"] {
+        assert!(!all.contains(secret), "{secret} leaked in {all}");
+    }
+}
+
+#[test]
+fn keys_validate_hex_lengths() {
+    assert!(Keys::new(&"ab".repeat(64), &"cd".repeat(32)).is_some());
+    assert!(Keys::new(&"ab".repeat(63), &"cd".repeat(32)).is_none());
+    assert!(Keys::new(&"ab".repeat(64), &"cd".repeat(31)).is_none());
+    assert!(Keys::new(&"zz".repeat(64), &"cd".repeat(32)).is_none());
+    // Upper case from the cloud is stored lower case.
+    let k = Keys::new(&"AB".repeat(64), &"CD".repeat(32)).unwrap();
+    assert_eq!(k.token(), "ab".repeat(64));
+    assert_eq!(k.key(), "cd".repeat(32));
+}
+
+// ---------- Request validation ----------
+
+fn req(v: Value) -> Result<midea_cloud::FetchRequest, serde_json::Error> {
+    serde_json::from_value(v)
+}
+
+fn base_req() -> Value {
+    json!({"id": 7, "host": "192.168.1.50", "device_id": "20015998343868",
+           "account": ACCOUNT, "password": PASSWORD})
+}
+
+#[test]
+fn fetch_request_checks_fields() {
+    let ok = req(base_req()).unwrap().check().unwrap();
+    assert_eq!(ok.1, 20015998343868);
+    let bad = |patch: Value, token: &str| {
+        let mut v = base_req();
+        for (k, x) in patch.as_object().unwrap() {
+            v[k] = x.clone();
+        }
+        let e = req(v).unwrap().check().unwrap_err();
+        assert_eq!(e.code, ErrorCode::Invalid);
+        assert_eq!(e.detail.as_deref(), Some(token), "{patch}");
+    };
+    bad(json!({"account": "  "}), "midea_cloud_account_missing");
+    bad(
+        json!({"account": "a\nb@example.com"}),
+        "midea_cloud_account_missing",
+    );
+    bad(
+        json!({"account": "x".repeat(300)}),
+        "midea_cloud_account_missing",
+    );
+    bad(json!({"password": ""}), "midea_cloud_password_missing");
+    bad(
+        json!({"password": "x".repeat(300)}),
+        "midea_cloud_password_missing",
+    );
+    bad(json!({"host": "not-an-ip"}), "host_invalid");
+    bad(json!({"device_id": "0"}), "device_id_invalid");
+    bad(json!({"device_id": "abc"}), "device_id_invalid");
+    bad(
+        json!({"device_id": (1u64 << 48).to_string()}),
+        "device_id_invalid",
+    );
+}
+
+// ---------- HTTP flow (wiremock) ----------
+
+fn http() -> reqwest::Client {
+    ac_bar::net::client_builder().no_proxy().build().unwrap()
+}
+
+fn ok_body(data: Value) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({"code": "0", "msg": "ok", "data": data}))
+}
+
+fn fail_body(code: i64) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({"code": code, "msg": "nope"}))
+}
+
+/// Every request must carry `sign` = HMAC over the exact raw body plus `random`.
+struct Signed;
+impl wiremock::Match for Signed {
+    fn matches(&self, r: &Request) -> bool {
+        let h = |n: &str| {
+            r.headers
+                .get(n)
+                .and_then(|v| v.to_str().ok())
+                .map(String::from)
+        };
+        let (Some(sig), Some(random)) = (h("sign"), h("random")) else {
+            return false;
+        };
+        let body = String::from_utf8_lossy(&r.body);
+        h("secretVersion").as_deref() == Some("1") && sign(&body, &random) == sig
+    }
+}
+
+/// Matches requests whose JSON body has `field` == `value` at a JSON pointer.
+struct BodyAt(&'static str, Value);
+impl wiremock::Match for BodyAt {
+    fn matches(&self, r: &Request) -> bool {
+        serde_json::from_slice::<Value>(&r.body)
+            .ok()
+            .and_then(|b| b.pointer(self.0).cloned())
+            == Some(self.1.clone())
+    }
+}
+
+fn alias(a: &str) -> wiremock::MockBuilder {
+    Mock::given(method("POST"))
+        .and(path(PROXY))
+        .and(query_param("alias", a))
+        .and(Signed)
+}
+
+async fn login_ok(s: &MockServer) {
+    alias("/v1/user/login/id/get")
+        .and(BodyAt("/loginAccount", json!(ACCOUNT)))
+        .and(BodyAt("/appId", json!("1010")))
+        .respond_with(ok_body(json!({"loginId": "dummy-login-id"})))
+        .expect(1)
+        .mount(s)
+        .await;
+    alias("/mj/user/login")
+        .and(BodyAt("/iotData/loginAccount", json!(ACCOUNT)))
+        .and(BodyAt(
+            "/iotData/password",
+            json!(password_hash("dummy-login-id", PASSWORD)),
+        ))
+        .and(BodyAt(
+            "/iotData/iampwd",
+            json!(iam_password("dummy-login-id", PASSWORD)),
+        ))
+        .respond_with(ok_body(json!({"mdata": {"accessToken": "dummy-access"}})))
+        .expect(1)
+        .mount(s)
+        .await;
+}
+
+fn token_entry(udp: &str, t: &str, k: &str) -> Value {
+    json!({"udpId": udp, "token": t.repeat(64), "key": k.repeat(32)})
+}
+
+async fn token_ok(s: &MockServer, big: bool, t: &str, k: &str) {
+    let udp = udpid(DEVICE, big).unwrap();
+    alias("/v1/iot/secure/getToken")
+        .and(BodyAt("/udpid", json!(udp)))
+        .and(BodyAt("/applianceCodes", json!(DEVICE.to_string())))
+        .and(wiremock::matchers::header("accessToken", "dummy-access"))
+        .respond_with(ok_body(json!({"tokenlist": [token_entry(&udp, t, k)]})))
+        .expect(1)
+        .mount(s)
+        .await;
+}
+
+fn cloud(s: &MockServer) -> Cloud {
+    Cloud::with_client(&s.uri(), http())
+}
+
+async fn accept(_: &Keys) -> Result<(), ErrorInfo> {
+    Ok(())
+}
+
+async fn fetch(s: &MockServer) -> Result<Keys, midea_cloud::FetchError> {
+    fetch_keys(
+        &cloud(s),
+        ACCOUNT,
+        &Password::from(PASSWORD),
+        DEVICE,
+        accept,
+        LIMIT,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn fetches_token_and_key_with_little_endian_udpid() {
+    let s = MockServer::start().await;
+    login_ok(&s).await;
+    token_ok(&s, false, "a1", "b2").await;
+    let keys = fetch(&s).await.unwrap();
+    assert_eq!(keys.token(), "a1".repeat(64));
+    assert_eq!(keys.key(), "b2".repeat(32));
+}
+
+#[tokio::test]
+async fn falls_back_to_big_endian_when_the_unit_rejects_the_first_pair() {
+    let s = MockServer::start().await;
+    login_ok(&s).await;
+    token_ok(&s, false, "a1", "b2").await;
+    token_ok(&s, true, "c3", "d4").await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let c = calls.clone();
+    let verify = async move |k: &Keys| {
+        c.fetch_add(1, Ordering::SeqCst);
+        if k.token().starts_with("a1") {
+            Err(ErrorInfo {
+                code: ErrorCode::Auth,
+                detail: Some("handshake_failed".into()),
+            })
+        } else {
+            Ok(())
+        }
+    };
+    let keys = fetch_keys(
+        &cloud(&s),
+        ACCOUNT,
+        &Password::from(PASSWORD),
+        DEVICE,
+        verify,
+        LIMIT,
+    )
+    .await
+    .unwrap();
+    assert_eq!(keys.token(), "c3".repeat(64));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn both_pairs_rejected_by_the_unit_is_keys_rejected() {
+    let s = MockServer::start().await;
+    login_ok(&s).await;
+    token_ok(&s, false, "a1", "b2").await;
+    token_ok(&s, true, "c3", "d4").await;
+    let reject = async |_: &Keys| {
+        Err(ErrorInfo {
+            code: ErrorCode::Auth,
+            detail: Some("handshake_failed".into()),
+        })
+    };
+    let e = fetch_keys(
+        &cloud(&s),
+        ACCOUNT,
+        &Password::from(PASSWORD),
+        DEVICE,
+        reject,
+        LIMIT,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.err.detail.as_deref(), Some("midea_cloud_keys_rejected"));
+    assert!(!e.lan);
+}
+
+#[tokio::test]
+async fn unit_unreachable_is_a_lan_error_and_stops() {
+    let s = MockServer::start().await;
+    login_ok(&s).await;
+    token_ok(&s, false, "a1", "b2").await;
+    let down = async |_: &Keys| {
+        Err(ErrorInfo {
+            code: ErrorCode::Unreachable,
+            detail: Some("connect_timeout".into()),
+        })
+    };
+    let e = fetch_keys(
+        &cloud(&s),
+        ACCOUNT,
+        &Password::from(PASSWORD),
+        DEVICE,
+        down,
+        LIMIT,
+    )
+    .await
+    .unwrap_err();
+    assert!(e.lan);
+    assert_eq!(e.err.code, ErrorCode::Unreachable);
+    assert_eq!(e.err.detail.as_deref(), Some("connect_timeout"));
+}
+
+#[tokio::test]
+async fn wrong_password() {
+    let s = MockServer::start().await;
+    alias("/v1/user/login/id/get")
+        .respond_with(ok_body(json!({"loginId": "dummy-login-id"})))
+        .mount(&s)
+        .await;
+    alias("/mj/user/login")
+        .respond_with(fail_body(3101))
+        .mount(&s)
+        .await;
+    let e = fetch(&s).await.unwrap_err();
+    assert_eq!(e.err.code, ErrorCode::Auth);
+    assert_eq!(e.err.detail.as_deref(), Some("midea_cloud_wrong_password"));
+}
+
+#[tokio::test]
+async fn unknown_account() {
+    let s = MockServer::start().await;
+    alias("/v1/user/login/id/get")
+        .respond_with(fail_body(3102))
+        .expect(1)
+        .mount(&s)
+        .await;
+    let e = fetch(&s).await.unwrap_err();
+    assert_eq!(e.err.detail.as_deref(), Some("midea_cloud_unknown_account"));
+}
+
+#[tokio::test]
+async fn device_not_found_by_code_or_by_empty_tokenlist() {
+    let s = MockServer::start().await;
+    login_ok(&s).await;
+    alias("/v1/iot/secure/getToken")
+        .respond_with(fail_body(3201))
+        .expect(1)
+        .mount(&s)
+        .await;
+    let e = fetch(&s).await.unwrap_err();
+    assert_eq!(
+        e.err.detail.as_deref(),
+        Some("midea_cloud_device_not_found")
+    );
+
+    let s = MockServer::start().await;
+    login_ok(&s).await;
+    alias("/v1/iot/secure/getToken")
+        .respond_with(ok_body(
+            json!({"tokenlist": [token_entry("ffff", "a1", "b2")]}),
+        ))
+        .expect(2) // both byte orders asked, neither listed
+        .mount(&s)
+        .await;
+    let e = fetch(&s).await.unwrap_err();
+    assert_eq!(
+        e.err.detail.as_deref(),
+        Some("midea_cloud_device_not_found")
+    );
+}
+
+#[tokio::test]
+async fn malformed_token_entries_are_bad_reply() {
+    let s = MockServer::start().await;
+    login_ok(&s).await;
+    let udp = udpid(DEVICE, false).unwrap();
+    alias("/v1/iot/secure/getToken")
+        .respond_with(ok_body(
+            json!({"tokenlist": [{"udpId": udp, "token": "short", "key": "b2".repeat(32)}]}),
+        ))
+        .mount(&s)
+        .await;
+    let e = fetch(&s).await.unwrap_err();
+    assert_eq!(e.err.detail.as_deref(), Some("midea_cloud_bad_reply"));
+}
+
+#[tokio::test]
+async fn malformed_json_is_bad_reply() {
+    let s = MockServer::start().await;
+    alias("/v1/user/login/id/get")
+        .respond_with(ResponseTemplate::new(200).set_body_string("<html>"))
+        .mount(&s)
+        .await;
+    let e = fetch(&s).await.unwrap_err();
+    assert_eq!(e.err.detail.as_deref(), Some("midea_cloud_bad_reply"));
+}
+
+#[tokio::test]
+async fn oversize_body_is_refused() {
+    let s = MockServer::start().await;
+    let huge = format!(
+        r#"{{"code":"0","data":{{"loginId":"{}"}}}}"#,
+        "x".repeat(midea_cloud::MAX_BODY + 1)
+    );
+    alias("/v1/user/login/id/get")
+        .respond_with(ResponseTemplate::new(200).set_body_string(huge))
+        .mount(&s)
+        .await;
+    let e = fetch(&s).await.unwrap_err();
+    assert_eq!(e.err.detail.as_deref(), Some("midea_cloud_bad_reply"));
+}
+
+#[tokio::test]
+async fn http_errors_map_to_unavailable_or_rate_limited() {
+    for (status, token) in [
+        (500, "midea_cloud_unavailable"),
+        (503, "midea_cloud_unavailable"),
+        (404, "midea_cloud_unavailable"),
+        (429, "midea_cloud_rate_limited"),
+    ] {
+        let s = MockServer::start().await;
+        alias("/v1/user/login/id/get")
+            .respond_with(ResponseTemplate::new(status))
+            .expect(1) // no retry
+            .mount(&s)
+            .await;
+        let e = fetch(&s).await.unwrap_err();
+        assert_eq!(e.err.code, ErrorCode::Remote, "{status}");
+        assert_eq!(e.err.detail.as_deref(), Some(token), "{status}");
+    }
+}
+
+#[tokio::test]
+async fn connection_refused_is_unreachable_with_a_hint_token() {
+    // A port nothing listens on.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let c = Cloud::with_client(&format!("http://127.0.0.1:{port}"), http());
+    let e = fetch_keys(
+        &c,
+        ACCOUNT,
+        &Password::from(PASSWORD),
+        DEVICE,
+        accept,
+        LIMIT,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.err.code, ErrorCode::Unreachable);
+    assert!(!e.lan);
+    assert_eq!(e.err.detail.as_deref(), Some("connection_refused"));
+}
+
+#[tokio::test]
+async fn overall_limit_bounds_the_whole_fetch() {
+    let s = MockServer::start().await;
+    alias("/v1/user/login/id/get")
+        .respond_with(ok_body(json!({"loginId": "x"})).set_delay(Duration::from_secs(5)))
+        .mount(&s)
+        .await;
+    let t = Instant::now();
+    let e = fetch_keys(
+        &cloud(&s),
+        ACCOUNT,
+        &Password::from(PASSWORD),
+        DEVICE,
+        accept,
+        Duration::from_millis(300),
+    )
+    .await
+    .unwrap_err();
+    assert!(t.elapsed() < Duration::from_secs(3));
+    assert_eq!(e.err.code, ErrorCode::Unreachable);
+    assert_eq!(e.err.detail.as_deref(), Some("timeout"));
+}
+
+#[tokio::test]
+async fn reply_carries_id_and_never_the_keys() {
+    let ok = midea_cloud::reply(9, &Ok(()));
+    assert_eq!(ok, json!({"id": 9, "ok": true}));
+    let err = midea_cloud::reply(
+        9,
+        &Err(midea_cloud::FetchError {
+            lan: true,
+            err: ErrorInfo {
+                code: ErrorCode::Unreachable,
+                detail: Some("no_route".into()),
+            },
+        }),
+    );
+    assert_eq!(
+        err,
+        json!({"id": 9, "err": {"code": "unreachable", "detail": "no_route"}, "lan": true})
+    );
+}
+
+// ---------- Pending slot lifecycle ----------
+
+fn keys() -> Keys {
+    Keys::new(&"a1".repeat(64), &"b2".repeat(32)).unwrap()
+}
+
+#[test]
+fn pending_returns_keys_for_the_same_device_within_the_ttl() {
+    let now = Instant::now();
+    let mut p = Pending::default();
+    p.put(42, keys(), now);
+    assert_eq!(
+        p.get(42, now + Duration::from_secs(60)).unwrap().token(),
+        keys().token()
+    );
+    assert!(p.get(43, now).is_none(), "bound to the device id");
+    assert!(p.get(42, now + PENDING_TTL).is_none(), "expired");
+}
+
+#[test]
+fn pending_clear_and_new_put_replace_the_slot() {
+    let now = Instant::now();
+    let mut p = Pending::default();
+    p.put(42, keys(), now);
+    p.clear();
+    assert!(p.get(42, now).is_none());
+    assert!(!p.is_set());
+    p.put(42, keys(), now);
+    p.put(
+        7,
+        Keys::new(&"c3".repeat(64), &"d4".repeat(32)).unwrap(),
+        now,
+    );
+    assert!(p.get(42, now).is_none());
+    assert!(p.get(7, now).is_some());
+}
+
+#[test]
+fn pending_timer_clears_only_its_own_generation() {
+    let now = Instant::now();
+    let mut p = Pending::default();
+    let old = p.put(42, keys(), now);
+    let new = p.put(42, keys(), now);
+    assert_ne!(old, new);
+    p.expire(old);
+    assert!(p.is_set(), "a stale timer must not clear a newer fetch");
+    p.expire(new);
+    assert!(!p.is_set());
+}
+
+#[test]
+fn every_detail_token_has_locale_copy() {
+    let en: Value = serde_json::from_str(include_str!("../locales/en.json")).unwrap();
+    for t in DETAIL_TOKENS {
+        assert!(en.get(format!("error.detail.{t}")).is_some(), "{t}");
+    }
+}

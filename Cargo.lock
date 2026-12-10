@@ -10,6 +10,7 @@ dependencies = [
  "apple-native-keyring-store",
  "dirs",
  "futures-util",
+ "getrandom 0.4.4",
  "hex",
  "hmac",
  "if-addrs",
@@ -35,6 +36,7 @@ dependencies = [
  "window-vibrancy",
  "wiremock",
  "wry",
+ "zeroize",
 ]
 
 [[package]]

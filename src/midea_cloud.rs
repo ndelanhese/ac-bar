@@ -1,0 +1,596 @@
+//! Midea SmartHome (MSmartHome app) cloud: signs in with the user's OWN account and fetches the
+//! token and key of one Midea V3 unit, so nobody has to run msmart-ng in a terminal.
+//!
+//! Port of msmart-ng 2026.11.1 `msmart/cloud.py` (`SmartHomeCloud`, global server only) plus the
+//! endian fallback of `msmart/discover.py` `_authenticate_device`:
+//!
+//! 1. `/v1/user/login/id/get` -> `loginId`.
+//! 2. `/mj/user/login` with the password hashed against it -> `accessToken`.
+//! 3. `/v1/iot/secure/getToken` with `udpid` (sha256 of the 6-byte device id, halves XORed) and
+//!    `applianceCodes` (the device id, required by this cloud).
+//!
+//! The little-endian udpid goes first; only when the unit itself rejects that pair (handshake
+//! answer, never a guess) is the big-endian one tried. Every request is a POST to
+//! `<base>/mas/v5/app/proxy?alias=<endpoint>` whose raw JSON body is signed (header `sign`).
+//!
+//! **No shared accounts.** msmart-ng ships public "default" accounts; ac-bar never embeds or uses
+//! them (the SmartHome cloud only hands out keys to the account that owns the unit anyway).
+//!
+//! Secrets: the password, the access token and the keys are `Zeroizing` and redacted in every
+//! `Debug`. Limits: the raw IPC string and the JS heap that carried the password are not ours to
+//! wipe, and reqwest copies the request body. Errors are fixed detail tokens; the cloud's `msg`
+//! is never copied (it can echo input). No retries: one attempt per request, all bounded.
+use crate::drivers::midea::timestamp;
+use crate::model::{ErrorCode, ErrorInfo};
+use crate::net;
+use hmac::{Hmac, KeyInit, Mac};
+use md5::Md5;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use zeroize::Zeroizing;
+
+/// SmartHome global server (msmart-ng `SmartHomeCloud.BASE_URL`).
+pub const BASE_URL: &str = "https://mp-prod.appsmb.com";
+const APP_ID: &str = "1010";
+const CLIENT_TYPE: u8 = 1; // Android
+const FORMAT: u8 = 2; // JSON
+const LANGUAGE: &str = "en_US";
+const HMAC_KEY: &[u8] = b"PROD_VnoClJI9aikS8dyy";
+const IOT_KEY: &str = "meicloud";
+const LOGIN_KEY: &str = "ac21b9f9cbfe4ca5a88562ef25e2b768";
+
+/// One request; the whole fetch is bounded by the caller's limit as well.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+/// Overall budget of one fetch (cloud + unit check), below the setup screen's 15 s.
+pub const FETCH_TIMEOUT: Duration = Duration::from_secs(13);
+/// Larger replies are refused (a real one is well under 2 KB).
+pub const MAX_BODY: usize = 64 * 1024;
+/// How long fetched keys wait for Save in the host's memory.
+pub const PENDING_TTL: Duration = Duration::from_secs(10 * 60);
+const MAX_ACCOUNT_CHARS: usize = 254;
+const MAX_PASSWORD_LEN: usize = 256;
+
+const WRONG_PASSWORD: &str = "midea_cloud_wrong_password";
+const UNKNOWN_ACCOUNT: &str = "midea_cloud_unknown_account";
+const DEVICE_NOT_FOUND: &str = "midea_cloud_device_not_found";
+const RATE_LIMITED: &str = "midea_cloud_rate_limited";
+const UNAVAILABLE: &str = "midea_cloud_unavailable";
+const CLOUD_ERROR: &str = "midea_cloud_error";
+const BAD_REPLY: &str = "midea_cloud_bad_reply";
+const KEYS_REJECTED: &str = "midea_cloud_keys_rejected";
+const ACCOUNT_MISSING: &str = "midea_cloud_account_missing";
+const PASSWORD_MISSING: &str = "midea_cloud_password_missing";
+/// Save asked for the fetched keys, but none are waiting (expired, cleared or another unit).
+pub const EXPIRED: &str = "midea_cloud_expired";
+
+/// Every detail token of this module; each has an `error.detail.<token>` locale key.
+pub const DETAIL_TOKENS: &[&str] = &[
+    WRONG_PASSWORD,
+    UNKNOWN_ACCOUNT,
+    DEVICE_NOT_FOUND,
+    RATE_LIMITED,
+    UNAVAILABLE,
+    CLOUD_ERROR,
+    BAD_REPLY,
+    KEYS_REJECTED,
+    ACCOUNT_MISSING,
+    PASSWORD_MISSING,
+    EXPIRED,
+];
+
+fn err(code: ErrorCode, detail: &str) -> ErrorInfo {
+    ErrorInfo {
+        code,
+        detail: Some(detail.into()),
+    }
+}
+
+fn bad_reply() -> ErrorInfo {
+    err(ErrorCode::Remote, BAD_REPLY)
+}
+
+/// Cloud error codes. Sources: msmart-ng PR #288 (3004, 3102, 3201 on SmartHome);
+/// midea-beautiful-air and midea-local `exceptions.py` (3101, 3106, 3144, 3301, 7610, 9999,
+/// 65027). 3102 is also what an account on another Midea server (region) gets: no separate
+/// signal exists, so one message covers both. Unknown codes are a generic cloud error.
+pub fn error_for_code(code: i64) -> ErrorInfo {
+    match code {
+        3101 => err(ErrorCode::Auth, WRONG_PASSWORD),
+        3102 => err(ErrorCode::Auth, UNKNOWN_ACCOUNT),
+        3201 => err(ErrorCode::Remote, DEVICE_NOT_FOUND),
+        7610 | 65027 => err(ErrorCode::Remote, RATE_LIMITED),
+        9999 => err(ErrorCode::Remote, UNAVAILABLE),
+        _ => err(ErrorCode::Remote, CLOUD_ERROR),
+    }
+}
+
+// ---------- Signing and hashing (msmart-ng `SmartHomeCloud._Security`) ----------
+
+fn hex_sha256(data: &[u8]) -> String {
+    hex::encode(Sha256::digest(data))
+}
+
+/// HMAC-SHA256 (key `HMAC_KEY`) of `IOT_KEY + data + random`, lower-case hex.
+pub fn sign(data: &str, random: &str) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(HMAC_KEY).expect("hmac accepts any key length");
+    mac.update(IOT_KEY.as_bytes());
+    mac.update(data.as_bytes());
+    mac.update(random.as_bytes());
+    hex::encode(mac.finalize().into_bytes())
+}
+
+/// Login field `password`: sha256(login_id + sha256hex(password) + LOGIN_KEY). msmart-ng encodes
+/// the password as ASCII (and fails on anything else); here it is UTF-8, the same bytes for ASCII.
+pub fn password_hash(login_id: &str, password: &str) -> String {
+    let inner = Zeroizing::new(hex_sha256(password.as_bytes()));
+    hex_sha256(format!("{login_id}{}{LOGIN_KEY}", *inner).as_bytes())
+}
+
+/// Login field `iampwd`: sha256(login_id + md5hex(md5hex(password)) + LOGIN_KEY).
+pub fn iam_password(login_id: &str, password: &str) -> String {
+    let m1 = Zeroizing::new(hex::encode(Md5::digest(password.as_bytes())));
+    let m2 = Zeroizing::new(hex::encode(Md5::digest(m1.as_bytes())));
+    hex_sha256(format!("{login_id}{}{LOGIN_KEY}", *m2).as_bytes())
+}
+
+/// msmart-ng `Security.udpid(device_id.to_bytes(6, endian)).hex()`. `None` above 6 bytes
+/// (Python would raise `OverflowError`).
+pub fn udpid(device_id: u64, big_endian: bool) -> Option<String> {
+    if device_id >> 48 != 0 {
+        return None;
+    }
+    let bytes = if big_endian {
+        device_id.to_be_bytes()[2..].to_vec()
+    } else {
+        device_id.to_le_bytes()[..6].to_vec()
+    };
+    let h = Sha256::digest(&bytes);
+    let x: Vec<u8> = h[..16].iter().zip(&h[16..]).map(|(a, b)| a ^ b).collect();
+    Some(hex::encode(x))
+}
+
+fn random_hex(bytes: usize) -> String {
+    let mut buf = vec![0u8; bytes];
+    // ponytail: nonces only (reqId, random, pushToken); the OS RNG never fails on macOS.
+    let _ = getrandom::fill(&mut buf);
+    hex::encode(buf)
+}
+
+/// UTC `YYYYMMDDhhmmss` (msmart-ng `_timestamp`).
+fn stamp() -> String {
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    let t = timestamp(ms); // [cs, s, min, h, day, month, yy, cc]
+    format!(
+        "{:02}{:02}{:02}{:02}{:02}{:02}{:02}",
+        t[7], t[6], t[5], t[4], t[3], t[2], t[1]
+    )
+}
+
+// ---------- Secrets ----------
+
+/// The account password, typed once in setup. Wiped from this process's copy on drop.
+pub struct Password(Zeroizing<String>);
+
+impl std::fmt::Debug for Password {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+impl From<&str> for Password {
+    fn from(s: &str) -> Self {
+        Password(Zeroizing::new(s.into()))
+    }
+}
+
+impl<'de> Deserialize<'de> for Password {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        String::deserialize(d).map(|s| Password(Zeroizing::new(s)))
+    }
+}
+
+/// A unit's token (64 bytes) and key (32 bytes) as lower-case hex, the form the Keychain holds.
+#[derive(Clone)]
+pub struct Keys {
+    token: Zeroizing<String>,
+    key: Zeroizing<String>,
+}
+
+impl std::fmt::Debug for Keys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Keys(<redacted>)")
+    }
+}
+
+impl Keys {
+    /// `None` unless both are hex of the exact V3 sizes.
+    pub fn new(token: &str, key: &str) -> Option<Self> {
+        let ok = |v: &str, n| crate::secrets::decode_hex(v, n).is_ok();
+        (ok(token, crate::setup::TOKEN_BYTES) && ok(key, crate::setup::KEY_BYTES)).then(|| Keys {
+            token: Zeroizing::new(token.trim().to_ascii_lowercase()),
+            key: Zeroizing::new(key.trim().to_ascii_lowercase()),
+        })
+    }
+
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// Raw bytes for the driver's handshake check.
+    pub fn bytes(&self) -> ([u8; 64], [u8; 32]) {
+        let mut t = [0u8; 64];
+        let mut k = [0u8; 32];
+        // Lengths and hex were checked in `new`.
+        let _ = hex::decode_to_slice(self.token(), &mut t);
+        let _ = hex::decode_to_slice(self.key(), &mut k);
+        (t, k)
+    }
+}
+
+// ---------- IPC request ----------
+
+/// `midea_cloud_fetch`: sent once by setup's "Get token and key". The reply never carries keys.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FetchRequest {
+    /// Echoed in the reply (stale replies are dropped by the UI).
+    pub id: u32,
+    /// The unit, to confirm the keys with a handshake (as msmart-ng does).
+    pub host: String,
+    /// A string: Midea ids can exceed JavaScript's safe integer range.
+    pub device_id: String,
+    pub account: String,
+    pub password: Password,
+}
+
+impl std::fmt::Debug for FetchRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FetchRequest")
+            .field("id", &self.id)
+            .field("account", &"<redacted>")
+            .field("password", &self.password)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for FetchRequest {
+    /// Ids only (tests compare parsed messages); secrets are never compared or printed.
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl FetchRequest {
+    /// The unit's address and id, once every field is valid.
+    pub fn check(&self) -> Result<(IpAddr, u64), ErrorInfo> {
+        let invalid = |t: &str| err(ErrorCode::Invalid, t);
+        let account = self.account.trim();
+        if account.is_empty()
+            || account.chars().count() > MAX_ACCOUNT_CHARS
+            || account.chars().any(char::is_control)
+        {
+            return Err(invalid(ACCOUNT_MISSING));
+        }
+        let pw = self.password.0.as_str();
+        if pw.is_empty() || pw.len() > MAX_PASSWORD_LEN {
+            return Err(invalid(PASSWORD_MISSING));
+        }
+        let host = self
+            .host
+            .trim()
+            .parse()
+            .map_err(|_| invalid("host_invalid"))?;
+        let id = self
+            .device_id
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .filter(|&d| d > 0 && d >> 48 == 0)
+            .ok_or_else(|| invalid("device_id_invalid"))?;
+        Ok((host, id))
+    }
+
+    pub fn account(&self) -> &str {
+        self.account.trim()
+    }
+
+    pub fn password(&self) -> &Password {
+        &self.password
+    }
+}
+
+// ---------- HTTP ----------
+
+/// Parses a SmartHome reply `{code, msg, data}`; code 0 (number or string) -> `data`.
+pub fn parse_envelope(body: &[u8]) -> Result<Value, ErrorInfo> {
+    let v: Value = serde_json::from_slice(body).map_err(|_| bad_reply())?;
+    let code = match &v["code"] {
+        Value::Number(n) => n.as_i64(),
+        Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    }
+    .ok_or_else(bad_reply)?;
+    if code != 0 {
+        return Err(error_for_code(code));
+    }
+    match v.get("data") {
+        Some(d) if !d.is_null() => Ok(d.clone()),
+        _ => Err(bad_reply()),
+    }
+}
+
+type HttpFactory = Arc<dyn Fn() -> reqwest::Result<reqwest::Client> + Send + Sync>;
+
+/// The SmartHome cloud endpoint plus how to get an HTTP client (one per request, like Tuya:
+/// system trust store and proxy re-read each time).
+pub struct Cloud {
+    base_url: String,
+    http: HttpFactory,
+}
+
+impl Default for Cloud {
+    fn default() -> Self {
+        Cloud {
+            base_url: BASE_URL.into(),
+            http: Arc::new(net::http_client),
+        }
+    }
+}
+
+impl Cloud {
+    /// Tests: a fixed client (e.g. `no_proxy`) against a local server.
+    pub fn with_client(base_url: &str, http: reqwest::Client) -> Self {
+        Cloud {
+            base_url: base_url.trim_end_matches('/').into(),
+            http: Arc::new(move || Ok(http.clone())),
+        }
+    }
+
+    /// One signed POST; returns the reply's `data`.
+    async fn call(&self, endpoint: &str, body: &Value, access: &str) -> Result<Value, ErrorInfo> {
+        let contents = Zeroizing::new(body.to_string());
+        let random = random_hex(16);
+        let signature = sign(&contents, &random);
+        // `format!`, not a URL builder: the alias keeps its slashes unescaped, as msmart-ng sends it.
+        let url = format!("{}/mas/v5/app/proxy?alias={endpoint}", self.base_url);
+        let http = (self.http)().map_err(|_| err(ErrorCode::Io, "http_client"))?;
+        let mut resp = http
+            .post(url)
+            .timeout(REQUEST_TIMEOUT)
+            .header("Content-Type", "application/json")
+            .header("secretVersion", "1")
+            .header("sign", signature)
+            .header("random", random)
+            .header("accessToken", access)
+            .body(contents.as_str().to_owned())
+            .send()
+            .await
+            .map_err(|e| ErrorInfo {
+                code: ErrorCode::Unreachable,
+                detail: net::classify_http_error(&e).map(String::from),
+            })?;
+        let status = resp.status();
+        if status.as_u16() == 429 {
+            return Err(err(ErrorCode::Remote, RATE_LIMITED));
+        }
+        if !status.is_success() {
+            return Err(err(ErrorCode::Remote, UNAVAILABLE));
+        }
+        if resp.content_length().is_some_and(|n| n > MAX_BODY as u64) {
+            return Err(bad_reply());
+        }
+        let mut buf = Zeroizing::new(Vec::new());
+        while let Some(chunk) = resp.chunk().await.map_err(|e| ErrorInfo {
+            code: ErrorCode::Unreachable,
+            detail: net::classify_http_error(&e).map(String::from),
+        })? {
+            if buf.len() + chunk.len() > MAX_BODY {
+                return Err(bad_reply());
+            }
+            buf.extend_from_slice(&chunk);
+        }
+        parse_envelope(&buf)
+    }
+
+    fn body(extra: Value) -> Value {
+        let mut b = json!({
+            "appId": APP_ID, "src": APP_ID, "format": FORMAT, "clientType": CLIENT_TYPE,
+            "language": LANGUAGE, "deviceId": random_hex(8), "stamp": stamp(),
+            "reqId": random_hex(16),
+        });
+        if let (Some(b), Some(e)) = (b.as_object_mut(), extra.as_object()) {
+            b.extend(e.clone());
+        }
+        b
+    }
+
+    /// Login id, then login. The access token is kept only for this fetch.
+    async fn login(
+        &self,
+        account: &str,
+        password: &Password,
+    ) -> Result<Zeroizing<String>, ErrorInfo> {
+        let d = self
+            .call(
+                "/v1/user/login/id/get",
+                &Self::body(json!({ "loginAccount": account })),
+                "",
+            )
+            .await?;
+        let login_id = d["loginId"].as_str().ok_or_else(bad_reply)?;
+        let pw = password.0.as_str();
+        let body = json!({
+            "data": { "platform": FORMAT, "deviceId": random_hex(8) },
+            "iotData": {
+                "appId": APP_ID, "src": APP_ID, "clientType": CLIENT_TYPE,
+                "loginAccount": account,
+                "iampwd": iam_password(login_id, pw),
+                "password": password_hash(login_id, pw),
+                // msmart-ng sends token_urlsafe(120) (160 chars); 80 random bytes as hex match it.
+                "pushToken": random_hex(80),
+                "stamp": stamp(), "reqId": random_hex(16),
+            },
+        });
+        let d = self.call("/mj/user/login", &body, "").await?;
+        d["mdata"]["accessToken"]
+            .as_str()
+            .map(|s| Zeroizing::new(s.to_string()))
+            .ok_or_else(bad_reply)
+    }
+
+    /// The pair for `udp`, or `None` when the cloud does not list it.
+    async fn get_token(
+        &self,
+        access: &str,
+        udp: &str,
+        device_id: u64,
+    ) -> Result<Option<Keys>, ErrorInfo> {
+        let body = Self::body(json!({ "udpid": udp, "applianceCodes": device_id.to_string() }));
+        let d = self.call("/v1/iot/secure/getToken", &body, access).await?;
+        let list = d["tokenlist"].as_array().ok_or_else(bad_reply)?;
+        let Some(entry) = list.iter().find(|t| {
+            t["udpId"]
+                .as_str()
+                .is_some_and(|u| u.eq_ignore_ascii_case(udp))
+        }) else {
+            return Ok(None);
+        };
+        let (t, k) = (entry["token"].as_str(), entry["key"].as_str());
+        match (t, k) {
+            (Some(t), Some(k)) => Keys::new(t, k).map(Some).ok_or_else(bad_reply),
+            _ => Err(bad_reply()),
+        }
+    }
+}
+
+/// A failed fetch. `lan`: it failed while checking the keys with the unit (the UI then shows the
+/// LAN hints: phone app holding the connection, VPN, Wi-Fi), not while talking to the cloud.
+#[derive(Debug)]
+pub struct FetchError {
+    pub lan: bool,
+    pub err: ErrorInfo,
+}
+
+fn cloud_err(err: ErrorInfo) -> FetchError {
+    FetchError { lan: false, err }
+}
+
+/// Signs in, fetches the pair and confirms it with `verify` (a handshake with the unit). An
+/// `Auth` answer from `verify` means "wrong pair": the other byte order is tried (msmart-ng
+/// order: little, then big). Any other `verify` failure stops (the unit is not reachable).
+/// Everything runs once, bounded by `limit`.
+pub async fn fetch_keys(
+    cloud: &Cloud,
+    account: &str,
+    password: &Password,
+    device_id: u64,
+    verify: impl AsyncFn(&Keys) -> Result<(), ErrorInfo>,
+    limit: Duration,
+) -> Result<Keys, FetchError> {
+    let work = async {
+        let udps = [udpid(device_id, false), udpid(device_id, true)];
+        let [Some(little), Some(big)] = udps else {
+            return Err(cloud_err(err(ErrorCode::Invalid, "device_id_invalid")));
+        };
+        let access = cloud.login(account, password).await.map_err(cloud_err)?;
+        let mut rejected = false;
+        for udp in [little, big] {
+            let Some(keys) = cloud
+                .get_token(&access, &udp, device_id)
+                .await
+                .map_err(cloud_err)?
+            else {
+                continue;
+            };
+            match verify(&keys).await {
+                Ok(()) => return Ok(keys),
+                Err(e) if e.code == ErrorCode::Auth => rejected = true,
+                Err(e) => return Err(FetchError { lan: true, err: e }),
+            }
+        }
+        let token = if rejected {
+            KEYS_REJECTED
+        } else {
+            DEVICE_NOT_FOUND
+        };
+        let code = if rejected {
+            ErrorCode::Auth
+        } else {
+            ErrorCode::Remote
+        };
+        Err(cloud_err(err(code, token)))
+    };
+    tokio::time::timeout(limit, work)
+        .await
+        .unwrap_or_else(|_| Err(cloud_err(err(ErrorCode::Unreachable, "timeout"))))
+}
+
+/// `{id, ok: true}` / `{id, err, lan}`: the reply to `midea_cloud_fetch`. Never the keys.
+pub fn reply(id: u32, r: &Result<(), FetchError>) -> Value {
+    match r {
+        Ok(()) => json!({ "id": id, "ok": true }),
+        Err(e) => json!({ "id": id, "err": e.err, "lan": e.lan }),
+    }
+}
+
+// ---------- Pending slot ----------
+
+/// Fetched keys waiting for Save, in the host's memory only. Bound to the device id; gone after
+/// [`PENDING_TTL`], on `clear` (Save succeeded, setup closed, a new fetch started) and when its
+/// expiry timer fires (`expire` with the generation `put` returned).
+#[derive(Default)]
+pub struct Pending {
+    slot: Option<(u64, Keys, Instant)>,
+    gen: u64,
+}
+
+impl std::fmt::Debug for Pending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Pending(set={}, gen={})", self.slot.is_some(), self.gen)
+    }
+}
+
+impl Pending {
+    /// Replaces whatever was waiting; returns the generation for the expiry timer.
+    pub fn put(&mut self, device_id: u64, keys: Keys, now: Instant) -> u64 {
+        self.gen += 1;
+        self.slot = Some((device_id, keys, now));
+        self.gen
+    }
+
+    /// The keys for `device_id` if still fresh.
+    pub fn get(&self, device_id: u64, now: Instant) -> Option<&Keys> {
+        match &self.slot {
+            Some((id, k, at)) if *id == device_id && now.duration_since(*at) < PENDING_TTL => {
+                Some(k)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.gen += 1;
+        self.slot = None;
+    }
+
+    /// Expiry timer: clears only the fetch that armed it.
+    pub fn expire(&mut self, gen: u64) {
+        if gen == self.gen {
+            self.slot = None;
+        }
+    }
+
+    pub fn is_set(&self) -> bool {
+        self.slot.is_some()
+    }
+}

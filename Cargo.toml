@@ -34,6 +34,10 @@ aes = "0.9"
 md-5 = "0.11"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 keyring-core = "1"
+# Already in the tree (rustls -> aws-lc-rs): wipes the Midea password, access token and keys.
+zeroize = "1"
+# Already in Cargo.lock: random nonces for the Midea cloud requests.
+getrandom = "0.4"
 
 [dev-dependencies]
 tempfile = "3"
