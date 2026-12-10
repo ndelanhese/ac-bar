@@ -186,10 +186,12 @@ impl App {
         }
     }
 
-    /// Tray rect (physical pixels of its screen) -> logical tray rect + logical screen frame.
-    /// Each monitor has its own scale, so the monitor is the one that contains the rect once
-    /// converted with that monitor's own factor.
-    fn locate(&self, rect: Option<tray_icon::Rect>) -> (Rect, Rect) {
+    /// Tray rect (physical pixels of its own screen) -> logical tray rect + logical screen
+    /// frame. Each monitor has its own scale, so "divide by each scale and see which frame
+    /// contains it" is ambiguous with mixed DPI (a 1x external at x=2000 halves into a 2x main
+    /// display). The cursor disambiguates: on a click it is on the icon, and tao reports it
+    /// scaled by the primary monitor's factor, so it converts back to points exactly.
+    fn locate(&self, rect: Option<tray_icon::Rect>, use_cursor: bool) -> (Rect, Rect) {
         let monitors: Vec<_> = self.window.available_monitors().collect();
         let frame = |m: &tao::monitor::MonitorHandle| {
             let s = m.scale_factor();
@@ -201,19 +203,31 @@ impl App {
                 h: z.height as f64 / s,
             }
         };
+        let tray_in = |r: &tray_icon::Rect, m: &tao::monitor::MonitorHandle| {
+            let s = m.scale_factor();
+            let tray = Rect {
+                x: r.position.x / s,
+                y: r.position.y / s,
+                w: r.size.width as f64 / s,
+                h: r.size.height as f64 / s,
+            };
+            let screen = frame(m);
+            let inside = tray.w > 0.0 && screen.contains(tray.x + tray.w / 2.0, tray.y + tray.h / 2.0);
+            inside.then_some((tray, screen))
+        };
         if let Some(r) = rect {
-            for m in &monitors {
-                let s = m.scale_factor();
-                let tray = Rect {
-                    x: r.position.x / s,
-                    y: r.position.y / s,
-                    w: r.size.width as f64 / s,
-                    h: r.size.height as f64 / s,
-                };
-                let screen = frame(m);
-                if tray.w > 0.0 && screen.contains(tray.x + tray.w / 2.0, tray.y + tray.h / 2.0) {
-                    return (tray, screen);
-                }
+            let primary_scale = self.window.primary_monitor().map_or(1.0, |m| m.scale_factor());
+            let under_cursor = self
+                .window
+                .cursor_position()
+                .ok()
+                .filter(|_| use_cursor)
+                .and_then(|c| self.window.monitor_from_point(c.x / primary_scale, c.y / primary_scale));
+            if let Some(found) = under_cursor.as_ref().and_then(|m| tray_in(&r, m)) {
+                return found;
+            }
+            if let Some(found) = monitors.iter().find_map(|m| tray_in(&r, m)) {
+                return found;
             }
         }
         // No usable rect: top center of the primary screen.
@@ -247,8 +261,8 @@ impl App {
         }
     }
 
-    fn show(&mut self, rect: Option<tray_icon::Rect>) {
-        let (tray, screen) = self.locate(rect);
+    fn show(&mut self, rect: Option<tray_icon::Rect>, from_click: bool) {
+        let (tray, screen) = self.locate(rect, from_click);
         self.screen_height = screen.h;
         let h = popover::clamp_height(self.content_height, screen.h);
         self.anchor = popover::position_under(tray, Size { w: WIDTH, h }, screen);
@@ -275,7 +289,7 @@ impl App {
         if self.window.is_visible() {
             self.hide();
         } else if self.hidden_at.is_none_or(|t| t.elapsed() > REOPEN_GUARD) {
-            self.show(Some(rect));
+            self.show(Some(rect), true);
         }
     }
 
@@ -533,7 +547,7 @@ fn main() {
                 }
                 UserEvent::DebugShow => {
                     let rect = app.tray.as_ref().and_then(TrayIcon::rect);
-                    app.show(rect);
+                    app.show(rect, false);
                 }
                 UserEvent::Exit => {
                     log("exit");
