@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Questions and ideas
+    url: https://github.com/ndelanhese/ac-bar/discussions
+    about: Ask questions, share setups and hardware test results.
+  - name: Report a security vulnerability
+    url: https://github.com/ndelanhese/ac-bar/security/advisories/new
+    about: Please report security issues privately, not as public issues.
