@@ -59,18 +59,29 @@ impl StateStore {
     }
 
     fn write(path: &Path, map: &HashMap<String, AcState>) -> Result<(), ErrorInfo> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(io_err)?;
-        }
-        let tmp = path.with_extension("json.tmp");
         let bytes = serde_json::to_vec_pretty(map).map_err(io_err)?;
-        let write = || -> std::io::Result<()> {
-            let mut f = std::fs::File::create(&tmp)?;
-            std::io::Write::write_all(&mut f, &bytes)?;
-            // Data on disk before the rename, so a crash never leaves an empty state.json.
-            f.sync_all()?;
-            std::fs::rename(&tmp, path)
-        };
-        write().map_err(io_err)
+        write_private(path, &bytes).map_err(io_err)
     }
+}
+
+/// Atomic write of a small private file: `<path>.tmp` created `0600`, synced, then renamed over
+/// `path` (parent directories are created). A crash never leaves a truncated file.
+pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".tmp");
+    let tmp = path.with_file_name(name);
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    std::fs::rename(&tmp, path)
 }

@@ -8,6 +8,7 @@ pub mod login_item;
 pub mod model;
 pub mod net;
 pub mod popover;
+pub mod prefs;
 pub mod secrets;
 pub mod service;
 pub mod setup;
