@@ -317,6 +317,77 @@
     return out;
   }
 
+  // ---------- Find (Midea discovery, Tuya hubs) ----------
+
+  // One scan at a time: idle -> busy -> done | none | failed. Replies that arrive while not busy
+  // (after a timeout, or never asked for) are dropped. The host bounds a scan at a few seconds;
+  // the UI's own timeout only guards against a reply that never comes.
+  // `req`: id of the request in flight; a reply is taken only when it echoes that id.
+  function scanInit() {
+    return { phase: 'idle', items: [], err: null, req: null };
+  }
+
+  function scanReduce(s, ev) {
+    switch (ev.type) {
+      case 'start':
+        return s.phase === 'busy' ? s : { phase: 'busy', items: [], err: null, req: ev.id };
+      case 'result': {
+        const r = ev.result || {};
+        if (s.phase !== 'busy' || r.id !== s.req) return s;
+        if (r.ok) {
+          const items = Array.isArray(r.ok) ? r.ok : [];
+          return { phase: items.length ? 'done' : 'none', items: items, err: null, req: null };
+        }
+        return { phase: 'failed', items: [], err: r.err || {}, req: null };
+      }
+      case 'timeout':
+        return s.phase === 'busy' ? { phase: 'failed', items: [], err: { code: 'unreachable' }, req: null } : s;
+      default:
+        return s;
+    }
+  }
+
+  // Setup opened again with no unsaved edits: old results would describe a stale network.
+  function scanOnReopen(s, dirty) {
+    return dirty ? s : scanInit();
+  }
+
+  // Found Midea units for display; `configured`: the unit already in config.toml (same id and
+  // host, so a spoofed reply reusing the id is not marked).
+  function discoveredRows(found, configured) {
+    const id = configured && configured.device_id ? String(configured.device_id) : null;
+    const host = configured && configured.host ? String(configured.host) : null;
+    return (Array.isArray(found) ? found : [])
+      .filter(function (d) { return d && typeof d.host === 'string' && typeof d.device_id === 'string'; })
+      .map(function (d) {
+        return { host: d.host, device_id: d.device_id, version: d.version, configured: d.device_id === id && d.host === host };
+      });
+  }
+
+  // Adds or removes a hub id in the comma-separated hub field (at most 4, like the host).
+  function toggleHubId(text, id, on) {
+    const hubs = parseHubIds(text).filter(function (h) { return h !== id; });
+    if (on) {
+      const before = parseHubIds(text);
+      if (before.indexOf(id) >= 0) return before.join(', ');
+      if (hubs.length < 4) hubs.push(id);
+    }
+    return hubs.join(', ');
+  }
+
+  function discoverRequest(id) {
+    return { type: 'discover_midea', id: id };
+  }
+
+  function hubsRequest(form, req) {
+    const msg = { type: 'tuya_list_hubs', id: req, base_url: form.region };
+    const id = String(form.tuya.access_id || '').trim();
+    const secret = String(form.tuya.access_secret || '').trim();
+    if (id) msg.access_id = id;
+    if (secret) msg.access_secret = secret;
+    return msg;
+  }
+
   // ---------- Onboarding (welcome -> start at login -> local network -> setup hand-off) ----------
 
   const ONBOARDING_STEPS = ['welcome', 'login', 'network', 'setup'];
@@ -398,6 +469,13 @@
   }
 
   window.acbarLogic = {
+    scanInit: scanInit,
+    scanReduce: scanReduce,
+    discoveredRows: discoveredRows,
+    toggleHubId: toggleHubId,
+    hubsRequest: hubsRequest,
+    discoverRequest: discoverRequest,
+    scanOnReopen: scanOnReopen,
     onboardingInit: onboardingInit,
     onboardingReduce: onboardingReduce,
     onboardingProgress: onboardingProgress,

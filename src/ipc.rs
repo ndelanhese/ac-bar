@@ -1,7 +1,7 @@
 //! JS <-> Rust bridge: parsing of messages posted by the UI and safe building of the
 //! `window.acbar.*` calls evaluated in the webview.
 use crate::model::{Command, ErrorCode, ErrorInfo};
-use crate::setup::{RemotesRequest, SaveRequest};
+use crate::setup::{HubsRequest, RemotesRequest, SaveRequest};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -44,12 +44,43 @@ pub enum IpcMsg {
     OnboardingComplete,
     /// Reply `onProbe({ok: "reachable"|"asked"} | {err})`.
     LocalNetworkProbe,
+    /// Setup "Find my air conditioner": reply `onDiscovered({id, ok: [unit]} | {id, err})`, `id`
+    /// echoed from the request. One scan at a time: a request that arrives while one runs gets
+    /// `{id, err: scan_busy}` at once.
+    DiscoverMidea(ScanId),
+    /// Setup "Find my hubs": reply `onHubs({id, ok: [hub]} | {id, err})`, same rules. Carries the typed Tuya
+    /// credentials once (blank: use the Keychain); they are never sent back.
+    TuyaListHubs(HubsRequest),
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LoginItemSet {
     pub enabled: bool,
+}
+
+/// A scan request: only its id, echoed in the reply so the UI can drop a stale one. Any other
+/// field is rejected.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScanId {
+    pub id: u32,
+}
+
+/// Detail tokens of this module; each has an `error.detail.<token>` locale key.
+pub const DETAIL_TOKENS: &[&str] = &["scan_busy"];
+
+/// `{id, ok}` / `{id, err}`: the reply to a scan request.
+pub fn scan_reply<T: serde::Serialize>(id: u32, r: Result<T, ErrorInfo>) -> Value {
+    match r {
+        Ok(v) => serde_json::json!({ "id": id, "ok": v }),
+        Err(e) => serde_json::json!({ "id": id, "err": e }),
+    }
+}
+
+/// The reply to a scan request that arrived while the same kind of scan was running.
+pub fn scan_busy(id: u32) -> Value {
+    scan_reply::<()>(id, Err(bad("scan_busy")))
 }
 
 impl IpcMsg {
@@ -70,6 +101,8 @@ impl IpcMsg {
             IpcMsg::OnboardingGet => "onboarding_get",
             IpcMsg::OnboardingComplete => "onboarding_complete",
             IpcMsg::LocalNetworkProbe => "local_network_probe",
+            IpcMsg::DiscoverMidea(_) => "discover_midea",
+            IpcMsg::TuyaListHubs(_) => "tuya_list_hubs",
         }
     }
 }

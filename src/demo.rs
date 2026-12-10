@@ -90,6 +90,32 @@ pub fn remotes() -> Vec<crate::setup::RemoteOut> {
     ]
 }
 
+/// Units "found" by the demo's Find (never touches the network): the configured one and a new one.
+pub fn discovered() -> Vec<crate::discovery::MideaFound> {
+    let unit = |host: [u8; 4], device_id| crate::discovery::MideaFound {
+        host: std::net::IpAddr::from(host),
+        port: 6444,
+        device_id,
+        sn: None,
+        name: None,
+        device_type: Some(0xAC),
+        version: 3,
+    };
+    vec![
+        unit([192, 0, 2, 10], 1),
+        unit([192, 0, 2, 11], 151_732_605_164_864),
+    ]
+}
+
+/// Hubs "found" by the demo's Find my hubs.
+pub fn hubs() -> Vec<crate::drivers::tuya_ir::HubInfo> {
+    vec![crate::drivers::tuya_ir::HubInfo {
+        id: "demo-hub".into(),
+        name: "IR hub".into(),
+        online: true,
+    }]
+}
+
 pub fn service() -> Service {
     let cfg = config();
     let ac = |state: AcState, fails: bool| -> Arc<dyn AcBackend> {

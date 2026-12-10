@@ -1,7 +1,9 @@
 // Setup screen controller (second view of the popover). Exposed as window.acbarSetup.create.
-// Host -> JS (routed by app.js): onSetup(view), onRemotes(result), onSetupResult(result).
-// JS -> host: setup_get, setup_close, setup_load_remotes, setup_save. Secrets go to the host once, on
-// Load remotes / Save; the host only ever answers with set/unset/unknown states.
+// Host -> JS (routed by app.js): onSetup(view), onRemotes(result), onSetupResult(result),
+// onDiscovered(result), onHubs(result).
+// JS -> host: setup_get, setup_close, setup_load_remotes, setup_save, discover_midea, tuya_list_hubs.
+// Secrets go to the host once, on Load remotes / Find my hubs / Save; the host only ever answers
+// with set/unset/unknown states.
 (function () {
   const L = window.acbarLogic;
 
@@ -21,6 +23,15 @@
       roomsEmpty: $('rooms-empty'),
       save: $('setup-save'),
       status: $('setup-status'),
+      findAc: $('find-ac'),
+      findAcLabel: $('find-ac-label'),
+      findAcStatus: $('find-ac-status'),
+      foundAcs: $('found-acs'),
+      manual: $('midea-manual'),
+      manualBtn: $('midea-manual-btn'),
+      findHubs: $('find-hubs'),
+      findHubsStatus: $('find-hubs-status'),
+      foundHubs: $('found-hubs'),
     };
     const inputs = {
       'midea.host': $('f-host'),
@@ -43,6 +54,13 @@
     let dirty = false; // unsaved edits: a later onSetup must not overwrite them
     let busy = { load: false, save: false };
     const touched = {}; // field -> true once blurred (errors show after the first blur)
+    let configMidea = null; // the Midea unit in config.toml (for the "already set up" marker)
+    let manualOpen = false; // "Enter manually" was used
+    let acScan = L.scanInit();
+    let hubScan = L.scanInit();
+    const SCAN_TIMEOUT_MS = 15000; // the host bounds a scan at 3 s; this only catches a lost reply
+    const scanTimers = {};
+    let scanSeq = 0; // request ids: a reply must echo the one in flight
 
     // First key in `keys` that the locale has, else the last one (t falls back to the key).
     function tx(keys, params) {
@@ -325,7 +343,7 @@
 
     function setBusy(which, on) {
       busy[which] = on;
-      const btn = which === 'load' ? els.load : els.save;
+      const btn = { load: els.load, save: els.save, findAc: els.findAc, findHubs: els.findHubs }[which];
       btn.classList.toggle('is-busy', on);
       btn.setAttribute('aria-busy', String(on));
       btn.setAttribute('aria-disabled', String(on));
@@ -359,6 +377,216 @@
       post(msg);
     }
 
+    // ---------- Find: Midea discovery ----------
+
+    function renderManual() {
+      const f = readForm();
+      const show = manualOpen || hadMidea || !!(f.midea.host.trim() || f.midea.device_id.trim());
+      els.manual.hidden = !show;
+      els.manualBtn.hidden = show;
+      els.manualBtn.setAttribute('aria-expanded', String(show));
+    }
+
+    // The request id of the new scan, or 0 when one is already running.
+    function startScan(which) {
+      const isAc = which === 'findAc';
+      const s = isAc ? acScan : hubScan;
+      const id = ++scanSeq;
+      const next = L.scanReduce(s, { type: 'start', id: id });
+      if (next === s) return 0; // one at a time
+      if (isAc) acScan = next; else hubScan = next;
+      setBusy(which, true);
+      clearTimeout(scanTimers[which]);
+      scanTimers[which] = setTimeout(function () {
+        if (isAc) onDiscovered(null, true); else onHubs(null, true);
+      }, SCAN_TIMEOUT_MS);
+      return id;
+    }
+
+    function findAc() {
+      const id = startScan('findAc');
+      if (!id) return;
+      els.foundAcs.hidden = true;
+      setStatus(els.findAcStatus, t('setup.discover.scanning'));
+      renderManual();
+      opts.measure();
+      post(L.discoverRequest(id));
+    }
+
+    function pickAc(row) {
+      inputs['midea.host'].value = row.host;
+      inputs['midea.device_id'].value = row.device_id;
+      dirty = true; // a programmatic fill fires no input event: keep it across setup_get
+      setFieldError('midea.host', null);
+      setFieldError('midea.device_id', null);
+      renderManual();
+      renderRooms();
+      setStatus(els.findAcStatus, t('setup.discover.filled'), 'ok');
+      opts.measure();
+    }
+
+    function renderFoundAcs() {
+      const rows = L.discoveredRows(acScan.items, configMidea);
+      els.foundAcs.textContent = '';
+      els.foundAcs.hidden = rows.length === 0;
+      const current = inputs['midea.device_id'].value.trim();
+      rows.forEach(function (r) {
+        const li = document.createElement('li');
+        li.className = 'remote';
+        const label = document.createElement('label');
+        label.className = 'remote-row';
+        const radio = document.createElement('input');
+        radio.type = 'radio';
+        radio.name = 'found-ac';
+        radio.className = 'check';
+        radio.checked = r.device_id === current;
+        radio.addEventListener('change', function () { if (radio.checked) pickAc(r); });
+        const text = document.createElement('span');
+        text.className = 'remote-text';
+        const name = document.createElement('span');
+        name.className = 'remote-name';
+        name.textContent = t('setup.discover.unit');
+        const meta = document.createElement('span');
+        meta.className = 'remote-meta';
+        meta.textContent = t('setup.discover.meta', { host: r.host, id: r.device_id });
+        const head = document.createElement('span');
+        head.className = 'found-head';
+        head.appendChild(name);
+        if (r.configured) {
+          const badge = document.createElement('span');
+          badge.className = 'found-badge';
+          badge.textContent = t('setup.discover.configured');
+          head.appendChild(badge);
+        }
+        text.append(head, meta);
+        label.append(radio, text);
+        li.appendChild(label);
+        els.foundAcs.appendChild(li);
+      });
+    }
+
+    function scanText(s, prefix, kind) {
+      const lang = document.documentElement.lang || 'en';
+      if (s.phase === 'done') {
+        const n = s.items.length;
+        return [t(L.pluralKey(prefix + '.found', lang, n), { count: new Intl.NumberFormat(lang).format(n) }), 'ok'];
+      }
+      if (s.phase === 'none') return [t(prefix + '.none'), null];
+      if (s.phase === 'failed') {
+        const e = s.err || {};
+        const fallback = kind === 'midea' ? 'setup.discover.error' : 'setup.hubs.error.' + e.code;
+        const msg = tx(['error.detail.' + e.detail, fallback, 'setup.remotes.error.' + e.code, L.errorKey(e)]);
+        const hint = L.hintKey(e, kind === 'midea' ? 'midea' : 'tuya_ir');
+        return [hint ? msg + ' ' + t(hint) : msg, 'error'];
+      }
+      return ['', null];
+    }
+
+    // `timedOut`: no reply within SCAN_TIMEOUT_MS (a later reply is then dropped).
+    function onDiscovered(result, timedOut) {
+      const next = L.scanReduce(acScan, timedOut ? { type: 'timeout' } : { type: 'result', result: result });
+      if (next === acScan) return;
+      acScan = next;
+      clearTimeout(scanTimers.findAc);
+      setBusy('findAc', false);
+      els.findAcLabel.textContent = t('setup.discover.again');
+      renderFoundAcs();
+      const st = scanText(acScan, 'setup.discover', 'midea');
+      setStatus(els.findAcStatus, st[0], st[1]);
+      renderManual();
+      opts.measure();
+    }
+
+    // ---------- Find: Tuya hubs ----------
+
+    function findHubs() {
+      const f = readForm();
+      const ctx = { secrets: secretStates };
+      const errs = {
+        'tuya.access_id': L.validateField('tuya.access_id', f.tuya.access_id, ctx),
+        'tuya.access_secret': L.validateField('tuya.access_secret', f.tuya.access_secret, ctx),
+      };
+      let first = null;
+      Object.keys(errs).forEach(function (k) {
+        setFieldError(k, errs[k]);
+        if (errs[k] && !first) first = k;
+      });
+      if (first) {
+        inputs[first].focus();
+        return;
+      }
+      const id = startScan('findHubs');
+      if (!id) return;
+      els.foundHubs.hidden = true;
+      setStatus(els.findHubsStatus, t('setup.hubs.loading'));
+      opts.measure();
+      post(L.hubsRequest(f, id));
+    }
+
+    function renderFoundHubs() {
+      els.foundHubs.textContent = '';
+      const hubs = hubScan.items.filter(function (h) { return h && typeof h.id === 'string'; });
+      els.foundHubs.hidden = hubs.length === 0;
+      const chosen = L.parseHubIds(inputs['tuya.hub_ids'].value);
+      hubs.forEach(function (h) {
+        const li = document.createElement('li');
+        li.className = 'remote';
+        const label = document.createElement('label');
+        label.className = 'remote-row';
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.className = 'check';
+        box.checked = chosen.indexOf(h.id) >= 0;
+        box.addEventListener('change', function () {
+          const input = inputs['tuya.hub_ids'];
+          input.value = L.toggleHubId(input.value, h.id, box.checked);
+          box.checked = L.parseHubIds(input.value).indexOf(h.id) >= 0; // a fifth hub is refused
+          dirty = true;
+          setFieldError('tuya.hub_ids', input.value.trim() ? L.validateField('tuya.hub_ids', input.value, { secrets: secretStates }) : null);
+        });
+        const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        icon.setAttribute('class', 'icon remote-icon');
+        icon.setAttribute('aria-hidden', 'true');
+        const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+        use.setAttribute('href', '#i-remote');
+        icon.appendChild(use);
+        const text = document.createElement('span');
+        text.className = 'remote-text';
+        const name = document.createElement('span');
+        name.className = 'remote-name';
+        name.textContent = h.name || h.id;
+        const meta = document.createElement('span');
+        meta.className = 'remote-meta';
+        meta.textContent = h.online ? h.id : t('setup.hubs.offline_meta', { id: h.id });
+        text.append(name, meta);
+        label.append(box, icon, text);
+        li.appendChild(label);
+        els.foundHubs.appendChild(li);
+      });
+    }
+
+    function onHubs(result, timedOut) {
+      const next = L.scanReduce(hubScan, timedOut ? { type: 'timeout' } : { type: 'result', result: result });
+      if (next === hubScan) return;
+      hubScan = next;
+      clearTimeout(scanTimers.findHubs);
+      setBusy('findHubs', false);
+      // One hub and none typed yet: choose it (the user can still uncheck it).
+      const input = inputs['tuya.hub_ids'];
+      if (hubScan.items.length === 1 && !input.value.trim() && typeof hubScan.items[0].id === 'string') {
+        input.value = hubScan.items[0].id;
+        dirty = true;
+        setFieldError('tuya.hub_ids', null);
+      }
+      renderFoundHubs();
+      const e = hubScan.err || {};
+      const field = hubScan.phase === 'failed' ? L.fieldForDetail(e.detail) : null;
+      if (field) setFieldError(field, e.detail);
+      const st = scanText(hubScan, 'setup.hubs', 'tuya_ir');
+      setStatus(els.findHubsStatus, st[0], st[1]);
+      opts.measure();
+    }
+
     function save() {
       if (busy.save || busy.load) return;
       const f = readForm();
@@ -368,6 +596,10 @@
         if (field !== 'tuya.hub_ids') setFieldError(field, errs[field] || null);
       });
       const fields = Object.keys(errs);
+      if (errs['midea.host'] || errs['midea.device_id']) {
+        manualOpen = true;
+        renderManual();
+      }
       if (fields.length) {
         setStatus(els.status, t('setup.fix_fields'), 'error');
         // First invalid field in reading order, not in validation order.
@@ -385,9 +617,29 @@
 
     // ---------- Host replies ----------
 
+    // Setup opened again: with no unsaved edits, old Find results describe a network that may
+    // have changed, so they go (a reply still on its way is then ignored).
+    function reopenScans() {
+      acScan = L.scanOnReopen(acScan, dirty);
+      hubScan = L.scanOnReopen(hubScan, dirty);
+      if (dirty) return;
+      ['findAc', 'findHubs'].forEach(function (w) {
+        clearTimeout(scanTimers[w]);
+        setBusy(w, false);
+      });
+      els.findAcLabel.textContent = t('setup.discover.find');
+      els.foundAcs.textContent = '';
+      els.foundAcs.hidden = true;
+      els.foundHubs.textContent = '';
+      els.foundHubs.hidden = true;
+      setStatus(els.findAcStatus, '');
+      setStatus(els.findHubsStatus, '');
+    }
+
     function fill(cfg) {
       const m = cfg.midea;
       hadMidea = !!m;
+      configMidea = m || null;
       mideaName = m ? m.name : '';
       inputs['midea.host'].value = m ? m.host : '';
       inputs['midea.device_id'].value = m ? m.device_id : '';
@@ -413,6 +665,7 @@
       }
       renderSecretPlaceholders();
       renderRooms();
+      renderManual();
       // One banner, most important first: demo, unreadable config, Keychain problem.
       let banner = '';
       if (v.demo) banner = t('setup.demo');
@@ -468,6 +721,10 @@
       }
       const e = r.err || {};
       const field = L.fieldForDetail(e.detail);
+      if (field === 'midea.host' || field === 'midea.device_id') {
+        manualOpen = true;
+        renderManual();
+      }
       if (field) {
         setFieldError(field, e.detail);
         const input = rowFor(field) && rowFor(field).querySelector('input, select');
@@ -486,9 +743,17 @@
     });
     els.region.addEventListener('change', function () { dirty = true; });
     els.load.addEventListener('click', loadRemotes);
+    els.findAc.addEventListener('click', findAc);
+    els.findHubs.addEventListener('click', findHubs);
+    els.manualBtn.addEventListener('click', function () {
+      manualOpen = true;
+      renderManual();
+      inputs['midea.host'].focus();
+      opts.measure();
+    });
     // Keep focus (and any blur-triggered error lines) where they are on press: otherwise a
     // layout shift between mousedown and mouseup moves the button and the click is lost.
-    [els.load, els.save].forEach(function (b) {
+    [els.load, els.save, els.findAc, els.findHubs].forEach(function (b) {
       b.addEventListener('mousedown', function (e) { e.preventDefault(); });
     });
     els.form.querySelectorAll('.reveal').forEach(wireReveal);
@@ -496,12 +761,15 @@
     return {
       open: function () {
         hideSecrets();
+        reopenScans();
         setStatus(els.status, '');
         post({ type: 'setup_get' });
       },
       onSetup: onSetup,
       onRemotes: onRemotes,
       onSetupResult: onSetupResult,
+      onDiscovered: function (r) { onDiscovered(r, false); },
+      onHubs: function (r) { onHubs(r, false); },
       // Locale changed (onInit after the view was built): refresh generated labels.
       relabel: function () {
         els.form.querySelectorAll('.reveal').forEach(function (btn) {
@@ -515,6 +783,17 @@
         if (regions.length) renderRegions(els.region.value);
         roomsKey = '';
         renderRooms();
+        if (acScan.phase !== 'idle' && acScan.phase !== 'busy') {
+          els.findAcLabel.textContent = t('setup.discover.again');
+          renderFoundAcs();
+          const a = scanText(acScan, 'setup.discover', 'midea');
+          setStatus(els.findAcStatus, a[0], a[1]);
+        }
+        if (hubScan.phase !== 'idle' && hubScan.phase !== 'busy') {
+          renderFoundHubs();
+          const h = scanText(hubScan, 'setup.hubs', 'tuya_ir');
+          setStatus(els.findHubsStatus, h[0], h[1]);
+        }
       },
       isBusy: function () { return busy.save || busy.load; },
       hideSecrets: hideSecrets,

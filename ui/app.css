@@ -533,7 +533,8 @@ p, h1 { margin: 0; }
 .remote-row:hover { background: var(--fill); }
 .remote-icon { width: 16px; height: 16px; color: var(--text-2); }
 .remote-text { display: flex; flex-direction: column; min-width: 0; }
-.remote-name { font-weight: 500; overflow-wrap: anywhere; }
+/* Names come from the network: isolate them so bidi controls cannot reorder the row. */
+.remote-name { font-weight: 500; overflow-wrap: anywhere; unicode-bidi: isolate; }
 .remote-meta { font-size: var(--fs-micro); color: var(--text-2); overflow-wrap: anywhere; }
 .check {
   -webkit-appearance: none; appearance: none; flex: none; margin: 0;
@@ -551,6 +552,30 @@ p, h1 { margin: 0; }
 .check:checked::after { opacity: 1; transform: rotate(-45deg) scale(1); }
 .check:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .rooms-empty[hidden] { display: none; }
+
+/* Find (Midea discovery, Tuya hubs) */
+.find-row { gap: var(--s2); }
+.find-btn { justify-self: start; }
+.find-btn .icon { width: 15px; height: 15px; }
+.find-row .manual-btn { justify-self: start; max-width: 100%; margin-left: -6px; }
+.find-row .manual-btn[hidden] { display: none; }
+/* The manual rows keep the group's row separators without a wrapper box. */
+.manual { display: contents; }
+.manual[hidden] { display: none; }
+.manual > .frow:first-child, .manual + .frow { border-top: 1px solid var(--hairline); }
+.check[type="radio"] { border-radius: 50%; }
+.check[type="radio"]::after {
+  width: 6px; height: 6px; margin: 0; border: 0; border-radius: 50%;
+  background: oklch(100% 0 0); transform: scale(0.4);
+}
+.check[type="radio"]:checked::after { transform: scale(1); }
+.found-head { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-width: 0; }
+.found-badge {
+  flex: none; padding: 0 7px; border-radius: var(--r-pill);
+  font-size: var(--fs-micro); font-weight: 600; letter-spacing: 0.01em; white-space: nowrap;
+  color: var(--text-2); background: var(--fill);
+}
+.remote-meta { font-variant-numeric: tabular-nums; }
 
 .setup-foot {
   display: flex; align-items: center; justify-content: flex-end; gap: var(--s3);

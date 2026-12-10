@@ -111,7 +111,16 @@ enum UserEvent {
     /// The web content process died (the page is gone): reload it.
     WebContentTerminated,
     DebugShow,
+    /// A discovery scan (`onDiscovered`) or hub listing (`onHubs`) finished: clear its in-flight
+    /// flag, then reply.
+    ScanDone(Scan, Value),
     Exit,
+}
+
+#[derive(Clone, Copy)]
+enum Scan {
+    Midea,
+    Hubs,
 }
 
 fn debug() -> bool {
@@ -232,6 +241,9 @@ struct App {
     login_item: Arc<dyn LoginItem>,
     /// Demo mode keeps "welcome finished" in memory (never writes prefs.json).
     demo_onboarding_done: bool,
+    /// A Midea discovery scan / Tuya hub listing is running: a second request is ignored.
+    discovering: bool,
+    listing_hubs: bool,
 }
 
 impl App {
@@ -726,6 +738,86 @@ impl App {
         });
     }
 
+    /// Midea LAN discovery: one UDP broadcast scan (bounded by `discovery::WINDOW`) on a blocking
+    /// thread. Never a TCP connection to a unit. Logs counts and codes only, never identifiers.
+    fn discover_midea(&mut self, id: u32) {
+        if self.discovering {
+            log("discover_busy");
+            return self.run_js(&js_call("onDiscovered", &[ipc::scan_busy(id)]));
+        }
+        self.discovering = true;
+        let (proxy, demo) = (self.proxy.clone(), self.demo);
+        self.rt.spawn(async move {
+            let res = if demo {
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                Ok(ac_bar::demo::discovered())
+            } else {
+                tokio::task::spawn_blocking(|| {
+                    ac_bar::discovery::scan_lan(ac_bar::discovery::WINDOW)
+                })
+                .await
+                .unwrap_or_else(|_| Err(err_info(ErrorCode::Io, "task_failed")))
+            };
+            match &res {
+                Ok(found) => log(&format!("discover_done found={}", found.len())),
+                Err(e) => log(&format!("discover_error code={e}")),
+            }
+            let reply = ipc::scan_reply(id, res);
+            let _ = proxy.send_event(UserEvent::ScanDone(Scan::Midea, reply));
+        });
+    }
+
+    /// "Find my hubs": Keychain (blank fields) on a blocking thread, then the Tuya cloud.
+    fn tuya_list_hubs(&mut self, req: setup::HubsRequest) {
+        if self.listing_hubs {
+            log("hubs_busy");
+            return self.run_js(&js_call("onHubs", &[ipc::scan_busy(req.id)]));
+        }
+        let id = req.id;
+        self.listing_hubs = true;
+        let (proxy, demo) = (self.proxy.clone(), self.demo);
+        self.rt.spawn(async move {
+            let res = if demo {
+                tokio::time::sleep(Duration::from_millis(900)).await;
+                Ok(ac_bar::demo::hubs())
+            } else {
+                let creds = tokio::task::spawn_blocking(move || {
+                    let current = load_config_for_setup().0.tuya.base_url;
+                    setup::hub_creds(&req, Some(&current))
+                })
+                .await
+                .unwrap_or_else(|_| Err(err_info(ErrorCode::Io, "task_failed")));
+                match creds {
+                    // Guarded: a panic still ends in a reply, so `listing_hubs` clears.
+                    Ok(c) => guarded(async move { ac_bar::drivers::tuya_ir::list_hubs(&c).await })
+                        .await
+                        .and_then(|r| r),
+                    Err(e) => Err(e),
+                }
+            };
+            match &res {
+                Ok(h) => log(&format!("hubs_done found={}", h.len())),
+                Err(e) => log(&format!("hubs_error code={e}")),
+            }
+            let reply = ipc::scan_reply(id, res);
+            let _ = proxy.send_event(UserEvent::ScanDone(Scan::Hubs, reply));
+        });
+    }
+
+    fn on_scan_done(&mut self, scan: Scan, reply: Value) {
+        let func = match scan {
+            Scan::Midea => {
+                self.discovering = false;
+                "onDiscovered"
+            }
+            Scan::Hubs => {
+                self.listing_hubs = false;
+                "onHubs"
+            }
+        };
+        self.run_js(&js_call(func, &[reply]));
+    }
+
     fn on_ipc(&mut self, raw: &str, target: &EventLoopWindowTarget<UserEvent>) {
         let msg = match ipc::parse(raw) {
             Ok(m) => m,
@@ -761,6 +853,8 @@ impl App {
             IpcMsg::OnboardingGet => self.onboarding_get(),
             IpcMsg::OnboardingComplete => self.onboarding_complete(),
             IpcMsg::LocalNetworkProbe => self.local_network_probe(),
+            IpcMsg::DiscoverMidea(req) => self.discover_midea(req.id),
+            IpcMsg::TuyaListHubs(req) => self.tuya_list_hubs(req),
             IpcMsg::Hide => {
                 self.hide();
                 // Give keyboard focus back to the app that had it before the popover.
@@ -895,6 +989,8 @@ fn main() {
             Arc::new(SystemLoginItem::new())
         },
         demo_onboarding_done: true,
+        discovering: false,
+        listing_hubs: false,
     };
     log(if demo {
         "started mode=demo"
@@ -978,6 +1074,7 @@ fn main() {
                     app.run_js(&js_call("onError", &[json!(ac), err]));
                     app.on_command_done(false);
                 }
+                UserEvent::ScanDone(scan, reply) => app.on_scan_done(scan, reply),
                 UserEvent::DebugShow => {
                     let rect = app.tray.as_ref().and_then(TrayIcon::rect);
                     app.show(rect, false);
