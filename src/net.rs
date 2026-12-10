@@ -316,7 +316,8 @@ pub fn issuer_common_name(der: &[u8]) -> Option<String> {
 // macOS 15+ shows the Local Network alert the first time the app does a local network operation
 // (Apple TN3179). There is no API to ask for it or to read the grant, so the probe performs one
 // harmless operation: it sends one small mDNS question to the multicast group 224.0.0.251:5353
-// from each physical IPv4 interface. TN3179 lists "Sending a UDP multicast" as a local network
+// out of a physical IPv4 interface (IP_MULTICAST_IF, so a VPN cannot take it; the first send that
+// goes out ends it). TN3179 lists "Sending a UDP multicast" as a local network
 // operation and all multicast addresses as local network addresses. Nothing is sent to any device
 // (the Midea unit accepts one connection at a time and must stay free), no reply is read, and the
 // result never says whether an AC is reachable: the normal refresh judges that.
@@ -344,8 +345,8 @@ pub fn mdns_probe_query() -> Vec<u8> {
     q
 }
 
-/// IPv4 addresses of the up, physical interfaces (no loopback, VPN or virtual): the probe sends
-/// from each, so a VPN default route cannot swallow it.
+/// IPv4 addresses of the up, physical interfaces (no loopback, VPN or virtual), in order: the
+/// probe sends out of these, so a VPN route cannot swallow it.
 pub fn probe_sources(ifaces: &[Iface]) -> Vec<std::net::Ipv4Addr> {
     ifaces
         .iter()
@@ -379,8 +380,9 @@ fn send_mdns(src: std::net::Ipv4Addr, query: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// Sends the mDNS question once from each source. Bounded: one datagram per interface, no retry,
-/// no reply awaited. `Asked` if any send went out, else the last error, typed.
+/// Sends the mDNS question out of the sources in order and stops at the first that goes out.
+/// Bounded: at most one datagram per interface, no retry, no reply awaited. `Asked` if a send went
+/// out, else the last error, typed.
 pub fn local_network_probe(
     sources: &[std::net::Ipv4Addr],
 ) -> Result<ProbeOutcome, crate::model::ErrorInfo> {
