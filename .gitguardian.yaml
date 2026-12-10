@@ -1,0 +1,16 @@
+# GitGuardian: exact false positives only (no path ignores).
+# - The NetHome Plus app key is a public constant of the Midea app, shipped in the
+#   open-source msmart-ng library (msmart/const.py) and ported in src/midea_cloud.rs.
+# - The three fixture passwords are synthetic inputs for the cloud signing/hash test vectors
+#   (tests/fixtures/midea_cloud_vectors.json), not real credentials.
+version: 2
+secret:
+  ignored_matches:
+    - name: NetHome Plus public app key (msmart-ng const)
+      match: 3742e9e5842d4ad59c2db887e12449f9
+    - name: Synthetic test password (cloud vectors)
+      match: correct horse battery staple
+    - name: Synthetic test password (cloud vectors)
+      match: p@ss:word/123
+    - name: Synthetic test password (cloud vectors)
+      match: x
