@@ -184,3 +184,18 @@ fn rf6_every_hint_token_has_locale_key() {
         }
     }
 }
+
+#[test]
+fn rf6_ambiguous_hint_tokens_have_lan_and_cloud_variants() {
+    // Tokens both drivers emit get a LAN (Midea) and a cloud (Tuya) variant; the UI falls back to
+    // the neutral `error.hint.<token>` for an unknown kind.
+    for token in ac_bar::net::PER_KIND_HINT_TOKENS {
+        assert!(ac_bar::net::HINT_TOKENS.contains(token), "{token}");
+        for (loc, m) in both() {
+            for side in ["lan", "cloud"] {
+                let k = format!("error.hint.{side}.{token}");
+                assert!(m.contains_key(&k), "{loc} lacks {k}");
+            }
+        }
+    }
+}

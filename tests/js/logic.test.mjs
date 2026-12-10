@@ -146,11 +146,38 @@ test('[RF 6] hintKey maps network tokens to error.hint.<token>, else null', () =
   assert.equal(L.hintKey(undefined), null);
 });
 
+test('[RF 6] hintKey picks the lan/cloud variant by AC kind, neutral otherwise', () => {
+  const L = load();
+  for (const t of ['no_route', 'connect_timeout', 'connection_refused']) {
+    const err = { code: 'unreachable', detail: t };
+    assert.equal(L.hintKey(err, 'midea'), 'error.hint.lan.' + t);
+    assert.equal(L.hintKey(err, 'tuya_ir'), 'error.hint.cloud.' + t);
+    assert.equal(L.hintKey(err, 'something_else'), 'error.hint.' + t);
+    assert.equal(L.hintKey(err), 'error.hint.' + t);
+  }
+  // Cloud-only tokens keep a single key whatever the kind.
+  for (const t of ['tls_untrusted', 'proxy_blocked', 'dns_failed']) {
+    assert.equal(L.hintKey({ code: 'unreachable', detail: t }, 'tuya_ir'), 'error.hint.' + t);
+    assert.equal(L.hintKey({ code: 'unreachable', detail: t }, 'midea'), 'error.hint.' + t);
+  }
+});
+
+test('[RF 6] errorAnnouncement appends the hint to the error', () => {
+  const L = load();
+  const t = (k) => '<' + k + '>';
+  assert.equal(L.errorAnnouncement({ code: 'unreachable', detail: 'no_route' }, 'midea', t),
+    '<error.unreachable> <error.hint.lan.no_route>');
+  assert.equal(L.errorAnnouncement({ code: 'auth' }, 'midea', t), '<error.auth>');
+});
+
 test('[RF 6] every UI hint token has copy in both locales', () => {
   const L = load();
   for (const loc of ['en', 'pt-BR']) {
     const m = JSON.parse(fs.readFileSync(new URL('../../locales/' + loc + '.json', import.meta.url), 'utf8'));
     for (const t of L.HINT_TOKENS) assert.ok(m['error.hint.' + t], loc + ' lacks error.hint.' + t);
+    for (const t of L.PER_KIND_HINT_TOKENS) {
+      for (const side of ['lan', 'cloud']) assert.ok(m['error.hint.' + side + '.' + t], loc + ' lacks ' + side + ' ' + t);
+    }
   }
 });
 

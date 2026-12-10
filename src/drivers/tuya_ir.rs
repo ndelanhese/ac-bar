@@ -345,6 +345,13 @@ impl TuyaIrDriver {
         }
     }
 
+    /// Replace the HTTP client (tests use `net::client_builder().no_proxy()` so a system proxy on
+    /// the test machine cannot intercept loopback requests).
+    pub fn with_http_client(mut self, http: reqwest::Client) -> Self {
+        self.client.http = http;
+        self
+    }
+
     /// Inject the clock used for `Source::LastSent` (tests).
     pub fn with_clock(mut self, clock: fn() -> i64) -> Self {
         self.clock = clock;

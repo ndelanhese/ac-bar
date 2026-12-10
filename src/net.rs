@@ -32,12 +32,23 @@ pub const HINT_TOKENS: &[Token] = &[
     DNS_FAILED,
 ];
 
-/// Same timeout the Tuya driver always used.
+/// Tokens both drivers can emit: their hint has a LAN (Midea) and a cloud (Tuya) variant,
+/// `error.hint.lan.<token>` / `error.hint.cloud.<token>`, besides the neutral `error.hint.<token>`.
+/// The others (tls_untrusted, proxy_blocked, dns_failed) only come from the cloud path.
+pub const PER_KIND_HINT_TOKENS: &[Token] = &[NO_ROUTE, CONNECT_TIMEOUT, CONNECTION_REFUSED];
+
+/// Same overall timeout the Tuya driver always used.
 pub const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
+/// Connect (TCP + TLS + proxy tunnel) budget inside the overall one. Without it a hung connect
+/// would surface as the overall timeout, which reqwest does not mark `is_connect()`, so a VPN
+/// dropping packets could not be told apart from a slow cloud.
+pub const CONNECT_TIMEOUT_HTTP: Duration = Duration::from_secs(5);
 
 /// Builder with the app's defaults (also used by `diagnose`).
 pub fn client_builder() -> reqwest::ClientBuilder {
-    reqwest::Client::builder().timeout(HTTP_TIMEOUT)
+    reqwest::Client::builder()
+        .timeout(HTTP_TIMEOUT)
+        .connect_timeout(CONNECT_TIMEOUT_HTTP)
 }
 
 pub fn http_client() -> reqwest::Client {
@@ -175,12 +186,19 @@ pub async fn connect_tcp(
 
 // macOS errno values (sys/errno.h).
 const ENETUNREACH: i32 = 51;
+/// Interface down (Wi-Fi off, VPN reconfiguring the interface).
+const ENETDOWN: i32 = 50;
+/// The bound/source address is gone (interface lost its address).
+const EADDRNOTAVAIL: i32 = 49;
 const EHOSTUNREACH: i32 = 65;
 
 /// EHOSTUNREACH ("No route to host") is also what a denied macOS Local Network permission may
 /// look like, so it folds into `no_route` and the hint mentions both causes.
 pub fn classify_io_error(e: &io::Error) -> Option<Token> {
-    if matches!(e.raw_os_error(), Some(ENETUNREACH | EHOSTUNREACH)) {
+    if matches!(
+        e.raw_os_error(),
+        Some(ENETUNREACH | EHOSTUNREACH | ENETDOWN | EADDRNOTAVAIL)
+    ) {
         return Some(NO_ROUTE);
     }
     match e.kind() {
@@ -193,7 +211,10 @@ pub fn classify_io_error(e: &io::Error) -> Option<Token> {
 
 /// Walks an error chain. `io::Error::source()` skips a wrapped custom error, so each io::Error is
 /// also opened with `get_ref()` (that is where tokio-rustls puts the `rustls::Error`).
-pub fn classify_error_chain(e: &(dyn Error + 'static)) -> Option<Token> {
+/// `connect_phase`: the failure happened while connecting (TCP + TLS + proxy tunnel). Only then do
+/// a timeout or a reset say something about the network path; later (a slow response, a stale
+/// pooled connection after sleep or a VPN toggle) they stay unclassified, so no misleading hint.
+pub fn classify_error_chain(e: &(dyn Error + 'static), connect_phase: bool) -> Option<Token> {
     let mut cur = Some(e);
     while let Some(err) = cur {
         if let Some(r) = err.downcast_ref::<rustls::Error>() {
@@ -206,17 +227,19 @@ pub fn classify_error_chain(e: &(dyn Error + 'static)) -> Option<Token> {
             return Some(PROXY_BLOCKED);
         }
         if let Some(io) = err.downcast_ref::<io::Error>() {
-            if let Some(t) = classify_io_error(io) {
-                return Some(t);
-            }
-            // HTTP path only (not in classify_io_error: a mid-exchange reset from the Midea unit is
-            // not a network-path problem). A reset while connecting to the cloud is a middlebox
-            // (proxy, firewall, category filter) dropping the connection.
-            if io.kind() == io::ErrorKind::ConnectionReset {
-                return Some(PROXY_BLOCKED);
+            match classify_io_error(io) {
+                Some(CONNECT_TIMEOUT) if !connect_phase => {}
+                Some(t) => return Some(t),
+                // Not in classify_io_error: a mid-exchange reset from the Midea unit is not a
+                // network-path problem. A reset while connecting to the cloud is a middlebox
+                // (proxy, firewall, category filter) dropping the connection.
+                None if connect_phase && io.kind() == io::ErrorKind::ConnectionReset => {
+                    return Some(PROXY_BLOCKED)
+                }
+                None => {}
             }
             if let Some(inner) = io.get_ref() {
-                if let Some(t) = classify_error_chain(inner) {
+                if let Some(t) = classify_error_chain(inner, connect_phase) {
                     return Some(t);
                 }
             }
@@ -226,14 +249,18 @@ pub fn classify_error_chain(e: &(dyn Error + 'static)) -> Option<Token> {
     None
 }
 
+/// `tls_untrusted`, `proxy_blocked` (tunnel), `dns_failed`, `no_route` and `connection_refused`
+/// can only arise while connecting. A timeout or reset counts only when `is_connect()`.
 pub fn classify_http_error(e: &reqwest::Error) -> Option<Token> {
-    if e.is_timeout() {
-        return Some(CONNECT_TIMEOUT);
-    }
+    let connect = e.is_connect();
     if e.is_dns() {
         return Some(DNS_FAILED);
     }
-    classify_error_chain(e)
+    if e.is_timeout() {
+        // A connect-phase timeout comes from `connect_timeout` (CONNECT_TIMEOUT_HTTP below).
+        return connect.then_some(CONNECT_TIMEOUT);
+    }
+    classify_error_chain(e, connect)
 }
 
 /// Issuer common name of a DER certificate (diagnostics only). Minimal DER walk:

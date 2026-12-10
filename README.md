@@ -252,8 +252,8 @@ different ways, and the app handles each one:
 - **Tuya (cloud).** HTTPS uses the macOS trust store (a company root CA installed in the Keychain
   is trusted, so TLS inspection works if IT installed its certificate) and the system HTTP/HTTPS
   proxy from *System Settings > Network > Proxies* (or `HTTPS_PROXY`).
-- **Clear errors.** When something fails, the popover adds a hint under the error saying what most
-  likely happened and what to do.
+- **Clear errors.** When something fails, the popover adds a hint (LAN wording for Midea, cloud
+  wording for Tuya) under the error saying what most likely happened and what to do.
 
 ### Run the diagnostics
 
@@ -271,7 +271,9 @@ the system proxy (host:port only), then per AC:
 - **Tuya:** an HTTPS request to the data center root: HTTP status, whether the certificate chain is
   trusted plus the issuer's common name, and whether a proxy is used.
 
-It ends with one `VERDICT <name>: <token>` line per AC (`ok` or a token below). The exit code is 0
+It ends with one `VERDICT <name>: <token>` line per AC: `ok`, a token below, `unknown` (a failure
+the classifier does not recognize), `bind_failed` (the physical interface could not be bound; it
+vanished) or `setup_needed` (the Midea host is not an IP address). The exit code is 0
 when every AC passes, 1 otherwise. Run it with the VPN on and off and compare.
 
 Commands run from Terminal are exempt from macOS Local Network privacy, so diagnose can pass while
@@ -279,9 +281,9 @@ the app fails. In that case check *System Settings > Privacy & Security > Local 
 
 | Token | Meaning | What to try |
 |---|---|---|
-| `no_route` | No network route to the host (ENETUNREACH/EHOSTUNREACH). A denied Local Network permission may look the same. | Allow ac-bar under *Privacy & Security > Local Network*. Ask IT to allow local network access / split tunneling, or disconnect the VPN. |
-| `connect_timeout` | No answer while connecting: traffic dropped by a VPN or firewall, or the device is off or elsewhere. | Try with the VPN off. If it works, ask IT for local network access. Check the IP. |
-| `connection_refused` | The connection was rejected: a VPN or firewall rule, or for Midea another app holding the single connection, or the IP is another device. | Try with the VPN off; close the Midea app; check the DHCP reservation. |
+| `no_route` | No network route to the host (ENETUNREACH/EHOSTUNREACH/ENETDOWN/EADDRNOTAVAIL). For Midea, a denied Local Network permission may look the same. | Midea: allow ac-bar under *Privacy & Security > Local Network*; ask IT to allow local network access / split tunneling, or disconnect the VPN. Tuya: try with the VPN off; ask IT to allow the Tuya cloud domain. |
+| `connect_timeout` | No answer while connecting (TCP/TLS): traffic dropped by a VPN or firewall, or the device is off or elsewhere. A slow reply after connecting is not reported this way. | Try with the VPN off. Midea: if that works, ask IT for local network access; check the IP. Tuya: check the data center in Settings; ask IT to allow the Tuya cloud domain. |
+| `connection_refused` | The connection was rejected: a VPN or firewall rule; for Midea also another app holding the single connection, or the IP is another device. | Try with the VPN off. Midea: close the Midea app; check the DHCP reservation. |
 | `tls_untrusted` | Something (usually TLS inspection on the VPN or proxy) presented a certificate macOS doesn't trust. | Ask IT to install the company root CA in the Keychain, or to exempt the Tuya cloud from inspection. |
 | `proxy_blocked` | A proxy refused the tunnel to the Tuya cloud, or a firewall/filter reset the connection. | Ask IT to allow `openapi.tuya*.com` (your data center). |
 | `dns_failed` | The Tuya cloud name could not be resolved. | Check the internet connection; ask IT whether company DNS blocks it. |

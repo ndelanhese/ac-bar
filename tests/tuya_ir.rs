@@ -31,7 +31,9 @@ fn driver(base: &str, dir: &tempfile::TempDir) -> (TuyaIrDriver, Arc<StateStore>
         base_url: base.into(),
     };
     let d =
-        TuyaIrDriver::new(creds, "hub1".into(), "rem1".into(), store.clone()).with_clock(|| NOW);
+        TuyaIrDriver::new(creds, "hub1".into(), "rem1".into(), store.clone())
+            .with_clock(|| NOW)
+            .with_http_client(ac_bar::net::client_builder().no_proxy().build().unwrap());
     (d, store)
 }
 

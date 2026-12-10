@@ -110,8 +110,19 @@
 
   // Network failure tokens (Rust `net::HINT_TOKENS`): shown as a VPN-aware hint under the error.
   const HINT_TOKENS = ['no_route', 'connect_timeout', 'connection_refused', 'tls_untrusted', 'proxy_blocked', 'dns_failed'];
-  function hintKey(err) {
-    return err && HINT_TOKENS.indexOf(err.detail) >= 0 ? 'error.hint.' + err.detail : null;
+  // Tokens both drivers emit (Rust `net::PER_KIND_HINT_TOKENS`): LAN or cloud copy by AC kind.
+  const PER_KIND_HINT_TOKENS = ['no_route', 'connect_timeout', 'connection_refused'];
+  const HINT_SIDE = { midea: 'lan', tuya_ir: 'cloud' };
+  function hintKey(err, kind) {
+    const t = err && err.detail;
+    if (HINT_TOKENS.indexOf(t) < 0) return null;
+    const side = PER_KIND_HINT_TOKENS.indexOf(t) >= 0 && HINT_SIDE[kind];
+    return side ? 'error.hint.' + side + '.' + t : 'error.hint.' + t;
+  }
+  // What screen readers hear: the error, then its hint when there is one.
+  function errorAnnouncement(err, kind, t) {
+    const hint = hintKey(err, kind);
+    return hint ? t(errorKey(err)) + ' ' + t(hint) : t(errorKey(err));
   }
 
   // Credentials rejected or setup missing: the fix is in Settings, not in retrying.
@@ -329,6 +340,8 @@
     rowVariant: rowVariant,
     errorKey: errorKey,
     HINT_TOKENS: HINT_TOKENS,
+    PER_KIND_HINT_TOKENS: PER_KIND_HINT_TOKENS,
     hintKey: hintKey,
+    errorAnnouncement: errorAnnouncement,
   };
 })();

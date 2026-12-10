@@ -223,7 +223,7 @@
       const isSetup = L.errorAction(err) === 'settings';
       card.dataset.action = isSetup ? 'settings' : 'retry';
       setText(q(card, '.notice-text'), t(L.errorKey(err)));
-      const hint = L.hintKey(err);
+      const hint = L.hintKey(err, v.kind);
       const hintEl = q(card, '.notice-hint');
       hintEl.hidden = !hint;
       setText(hintEl, hint ? t(hint) : '');
@@ -426,7 +426,7 @@
       const i = hostViews ? hostViews.findIndex(function (v) { return v.id === acId; }) : -1;
       if (i >= 0 && confirmed[acId]) hostViews[i] = JSON.parse(confirmed[acId]);
       render();
-      announce(t(L.errorKey(err)));
+      announce(L.errorAnnouncement(err, i >= 0 ? hostViews[i].kind : null, t));
     },
     // The host calls this each time it shows the window.
     onShow: function () {

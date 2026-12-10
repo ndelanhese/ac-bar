@@ -123,6 +123,9 @@ fn rf6_error_classification_maps_io_errors() {
         net::classify_io_error(&io::Error::from(io::ErrorKind::ConnectionRefused)),
         Some(net::CONNECTION_REFUSED)
     );
+    // ENETDOWN 50 (interface down, e.g. Wi-Fi off) and EADDRNOTAVAIL 49 (bound address gone).
+    assert_eq!(net::classify_io_error(&os(50)), Some(net::NO_ROUTE));
+    assert_eq!(net::classify_io_error(&os(49)), Some(net::NO_ROUTE));
     // Unknown kinds stay unclassified (no hint shown).
     assert_eq!(net::classify_io_error(&io::Error::other("x")), None);
 }
@@ -166,14 +169,20 @@ fn rf6_error_chain_classification() {
         rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer),
     );
     let e = Wrap("client error (Connect)", Box::new(tls));
-    assert_eq!(net::classify_error_chain(&e), Some(net::TLS_UNTRUSTED));
+    assert_eq!(
+        net::classify_error_chain(&e, true),
+        Some(net::TLS_UNTRUSTED)
+    );
 
     // Proxy CONNECT refused (hyper-util TunnelError is private: matched by its Display prefix).
     let e = Wrap(
         "client error (Connect)",
         Box::new(Leaf("tunnel error: unsuccessful")),
     );
-    assert_eq!(net::classify_error_chain(&e), Some(net::PROXY_BLOCKED));
+    assert_eq!(
+        net::classify_error_chain(&e, true),
+        Some(net::PROXY_BLOCKED)
+    );
 
     // io errors deeper in the chain.
     let e = Wrap(
@@ -183,51 +192,155 @@ fn rf6_error_chain_classification() {
             Box::new(io::Error::from_raw_os_error(65)),
         )),
     );
-    assert_eq!(net::classify_error_chain(&e), Some(net::NO_ROUTE));
+    assert_eq!(net::classify_error_chain(&e, true), Some(net::NO_ROUTE));
 
     // A reset during connect/TLS on the cloud path: a middlebox dropped it (filtering).
     let e = Wrap(
         "client error (Connect)",
         Box::new(io::Error::from(io::ErrorKind::ConnectionReset)),
     );
-    assert_eq!(net::classify_error_chain(&e), Some(net::PROXY_BLOCKED));
+    assert_eq!(
+        net::classify_error_chain(&e, true),
+        Some(net::PROXY_BLOCKED)
+    );
+    // Outside the connect phase a reset or io timeout means nothing about the network path.
+    assert_eq!(net::classify_error_chain(&e, false), None);
+    let t = Wrap("x", Box::new(io::Error::from(io::ErrorKind::TimedOut)));
+    assert_eq!(net::classify_error_chain(&t, false), None);
+    assert_eq!(
+        net::classify_error_chain(&t, true),
+        Some(net::CONNECT_TIMEOUT)
+    );
     // ...but a bare reset is not a path problem for the Midea socket.
     assert_eq!(
         net::classify_io_error(&io::Error::from(io::ErrorKind::ConnectionReset)),
         None
     );
 
-    assert_eq!(net::classify_error_chain(&Leaf("other")), None);
+    assert_eq!(net::classify_error_chain(&Leaf("other"), true), None);
+}
+
+// Real reqwest errors from loopback peers. Every client is built with `.no_proxy()` so a system
+// or env proxy on the test machine cannot change the outcome.
+fn test_client(timeout_ms: u64, connect_timeout_ms: u64) -> reqwest::Client {
+    net::client_builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_millis(timeout_ms))
+        .connect_timeout(std::time::Duration::from_millis(connect_timeout_ms))
+        .build()
+        .unwrap()
+}
+
+/// A loopback listener running `on_accept` for each connection.
+async fn peer<F, Fut>(on_accept: F) -> std::net::SocketAddr
+where
+    F: Fn(tokio::net::TcpStream) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((s, _)) = l.accept().await {
+            tokio::spawn(on_accept(s));
+        }
+    });
+    addr
+}
+
+/// Close with RST (SO_LINGER 0) instead of FIN.
+fn reset(s: tokio::net::TcpStream) {
+    let s = s.into_std().unwrap();
+    socket2::SockRef::from(&s)
+        .set_linger(Some(std::time::Duration::ZERO))
+        .unwrap();
+    drop(s);
 }
 
 #[tokio::test]
-async fn classify_http_error_on_real_reqwest_errors() {
-    // Refused: a loopback port nobody listens on.
+async fn connect_phase_refused_is_connection_refused() {
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
         .unwrap()
         .port();
-    let e = net::http_client()
+    let e = test_client(2000, 1000)
         .get(format!("https://127.0.0.1:{port}/"))
         .send()
         .await
         .unwrap_err();
+    assert!(e.is_connect());
     assert_eq!(net::classify_http_error(&e), Some(net::CONNECTION_REFUSED));
+}
 
-    // Timeout: a peer that accepts and never answers, with a short client timeout.
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = l.local_addr().unwrap();
-    let _hold = tokio::spawn(async move {
-        let (_s, _) = l.accept().await.unwrap();
+#[tokio::test]
+async fn connect_phase_timeout_is_connect_timeout() {
+    // HTTPS to a peer that accepts TCP but never answers the TLS ClientHello: the connector
+    // (TCP + TLS) does not finish before connect_timeout.
+    let addr = peer(|s| async move {
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-    });
-    let c = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_millis(200))
-        .build()
-        .unwrap();
-    let e = c.get(format!("http://{addr}/")).send().await.unwrap_err();
+        drop(s);
+    })
+    .await;
+    let e = test_client(3000, 200)
+        .get(format!("https://{addr}/"))
+        .send()
+        .await
+        .unwrap_err();
+    assert!(e.is_connect() && e.is_timeout(), "{e:?}");
     assert_eq!(net::classify_http_error(&e), Some(net::CONNECT_TIMEOUT));
+}
+
+#[tokio::test]
+async fn timeout_outside_connect_phase_is_unclassified() {
+    // Plain HTTP: connected at once, then the response never comes (a slow cloud, not the path).
+    let addr = peer(|s| async move {
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        drop(s);
+    })
+    .await;
+    let e = test_client(200, 2000)
+        .get(format!("http://{addr}/"))
+        .send()
+        .await
+        .unwrap_err();
+    assert!(e.is_timeout() && !e.is_connect(), "{e:?}");
+    assert_eq!(net::classify_http_error(&e), None);
+}
+
+#[tokio::test]
+async fn connect_phase_reset_is_proxy_blocked() {
+    // HTTPS: the peer resets during the TLS handshake (what a filtering middlebox does).
+    let addr = peer(|mut s| async move {
+        use tokio::io::AsyncReadExt;
+        let _ = s.read(&mut [0u8; 512]).await; // the ClientHello
+        reset(s);
+    })
+    .await;
+    let e = test_client(3000, 2000)
+        .get(format!("https://{addr}/"))
+        .send()
+        .await
+        .unwrap_err();
+    assert!(e.is_connect(), "{e:?}");
+    assert_eq!(net::classify_http_error(&e), Some(net::PROXY_BLOCKED));
+}
+
+#[tokio::test]
+async fn reset_outside_connect_phase_is_unclassified() {
+    // Plain HTTP: connected, request sent, then a reset (stale pooled connection, flaky Wi-Fi).
+    let addr = peer(|mut s| async move {
+        use tokio::io::AsyncReadExt;
+        let _ = s.read(&mut [0u8; 1024]).await; // the request
+        reset(s);
+    })
+    .await;
+    let e = test_client(3000, 2000)
+        .get(format!("http://{addr}/"))
+        .send()
+        .await
+        .unwrap_err();
+    assert!(!e.is_connect(), "{e:?}");
+    assert_eq!(net::classify_http_error(&e), None);
 }
 
 #[test]

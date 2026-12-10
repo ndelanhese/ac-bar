@@ -439,7 +439,7 @@
         const e = r.err || {};
         const field = L.fieldForDetail(e.detail);
         if (field) setFieldError(field, e.detail);
-        const hint = L.hintKey(e);
+        const hint = L.hintKey(e, 'tuya_ir'); // Load remotes talks to the Tuya cloud
         const msg = tx(['error.detail.' + e.detail, 'setup.remotes.error.' + e.code, L.errorKey(e)]);
         setStatus(els.remotesStatus, hint ? msg + ' ' + t(hint) : msg, 'error');
       }
