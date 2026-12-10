@@ -577,6 +577,48 @@ p, h1 { margin: 0; }
 }
 .remote-meta { font-variant-numeric: tabular-nums; }
 
+/* Get token and key (Midea cloud) */
+.cloud-head { gap: 6px; }
+.cloud-title { margin: 0; font-size: var(--fs-body); font-weight: 600; letter-spacing: -0.005em; overflow-wrap: anywhere; }
+.cloud-intro { font-size: var(--fs-small); }
+.howto { min-width: 0; }
+.howto-summary {
+  display: inline-flex; align-items: center; gap: 5px; max-width: 100%; min-height: 28px;
+  margin-left: -6px; padding: 0 6px; border-radius: var(--r-pill); list-style: none; cursor: default;
+  font-size: var(--fs-small); font-weight: 600; letter-spacing: 0.005em; color: var(--text-2);
+}
+.howto-summary::-webkit-details-marker { display: none; }
+.howto-summary::after {
+  content: ""; flex: none; width: 5px; height: 5px; margin-left: 2px;
+  border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg);
+  transition: transform var(--dur-fade) var(--ease-out);
+}
+.howto[open] > .howto-summary::after { transform: translateY(-2px) rotate(45deg); }
+.howto-summary:hover { background: var(--fill); color: var(--text); }
+.howto-summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.howto-summary .icon { width: 14px; height: 14px; flex: none; }
+.howto-list {
+  margin: 4px 0 2px; padding: var(--s2) var(--s3) var(--s2) 26px; border-radius: var(--r-control);
+  background: var(--fill); display: flex; flex-direction: column; gap: 6px;
+  font-size: var(--fs-small); letter-spacing: 0.005em; overflow-wrap: anywhere; text-wrap: pretty;
+}
+.howto-list li::marker { color: var(--text-2); font-variant-numeric: tabular-nums; }
+.cloud-status.is-ok { display: flex; gap: 6px; align-items: flex-start; }
+.cloud-status.is-ok::before {
+  content: ""; flex: none; width: 14px; height: 14px; margin-top: 2px; border-radius: 50%;
+  background: oklch(62% 0.15 150) center / 10px no-repeat
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5'/%3E%3C/svg%3E");
+}
+.cloud-more { padding: 4px var(--s3) 6px; border-top: 1px solid var(--hairline); min-width: 0; }
+.cloud-more > .frow { padding-left: 0; padding-right: 0; }
+.cloud-more > .howto-summary + .frow { border-top: 0; padding-top: 6px; }
+.cloud-own-head { gap: 2px; }
+.cloud-subtitle { margin: 0; font-size: var(--fs-small); font-weight: 600; letter-spacing: 0.005em; overflow-wrap: anywhere; }
+.find-row .wrap-btn { max-width: 100%; text-align: start; }
+.find-row .wrap-btn span { white-space: normal; overflow: visible; }
+.frow.is-ready .f-input::placeholder { color: oklch(52% 0.13 150); }
+@media (prefers-color-scheme: dark) { .frow.is-ready .f-input::placeholder { color: oklch(78% 0.13 150); } }
+
 .setup-foot {
   display: flex; align-items: center; justify-content: flex-end; gap: var(--s3);
   padding: var(--s2) var(--s2) var(--s1); border-top: 1px solid var(--hairline);

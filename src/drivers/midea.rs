@@ -731,18 +731,22 @@ impl MideaDriver {
         s.packet_id = 1;
         let reply = s.read_packet().await?;
         s.local_key = v3_local_key(&self.key, &reply)?;
-        tokio::time::sleep(POST_AUTH_DELAY).await;
         Ok(s)
     }
 
     /// Run `f` on a fresh connection under the overall timeout; the socket closes when this returns.
+    /// `settle`: wait `POST_AUTH_DELAY` after the handshake before `f` (needed before requests).
     async fn with_session<T>(
         &self,
+        settle: bool,
         f: impl AsyncFnOnce(&mut Session) -> Result<T, ErrorInfo>,
     ) -> Result<T, ErrorInfo> {
         let connected = AtomicBool::new(false);
         tokio::time::timeout(TIMEOUT, async {
             let mut s = self.connect(&connected).await?;
+            if settle {
+                tokio::time::sleep(POST_AUTH_DELAY).await;
+            }
             let out = f(&mut s).await;
             let _ = s.stream.shutdown().await;
             out
@@ -760,9 +764,16 @@ impl MideaDriver {
         })?
     }
 
+    /// Handshake only, then close: `Ok` when the unit accepts this token and key, `Auth` when it
+    /// rejects them (setup confirms keys fetched from the cloud, as msmart-ng does). One
+    /// connection under the same 3 s budget; nothing is sent after the handshake.
+    pub async fn check_auth(&self) -> Result<(), ErrorInfo> {
+        self.with_session(false, async |_| Ok(())).await
+    }
+
     pub async fn get(&self) -> Result<AcState, ErrorInfo> {
         let q = encode_query(self.next_msg_id());
-        self.with_session(async |s| {
+        self.with_session(true, async |s| {
             s.exchange(self.device_id, (self.clock)(), &q)
                 .await
                 .map(|(st, _)| st)
@@ -774,7 +785,7 @@ impl MideaDriver {
     pub async fn send(&self, cmd: Command) -> Result<AcState, ErrorInfo> {
         let q = encode_query(self.next_msg_id());
         let set_id = self.next_msg_id();
-        self.with_session(async |s| {
+        self.with_session(true, async |s| {
             let (cur, extras) = s.exchange(self.device_id, (self.clock)(), &q).await?;
             let set = encode_set(&cur.apply(&cmd), &extras, set_id);
             s.exchange(self.device_id, (self.clock)(), &set)

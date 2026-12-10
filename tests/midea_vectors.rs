@@ -413,3 +413,46 @@ async fn silent_peer_after_connect_is_plain_timeout_and_refused_is_classified() 
         Some("connection_refused")
     );
 }
+
+/// Setup's check of cloud keys: one handshake, no request, connection closed, no settle delay.
+#[tokio::test]
+async fn check_auth_accepts_a_good_pair_with_a_handshake_only() {
+    let (port, dev) = fake_device(1).await;
+    let t = Instant::now();
+    driver(port).check_auth().await.unwrap();
+    assert!(
+        t.elapsed() < Duration::from_millis(900),
+        "no post-auth delay"
+    );
+    assert_eq!(
+        dev.await.unwrap(),
+        vec![Vec::<Vec<u8>>::new()],
+        "no request after the handshake"
+    );
+}
+
+#[tokio::test]
+async fn check_auth_rejected_pair_is_auth_and_refused_is_unreachable() {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let (mut s, _) = l.accept().await.unwrap();
+        read_v3(&mut s).await;
+        s.write_all(&[0x83, 0x70, 0x00, 0x00, 0x20, 0x0F, 0x00, 0x00])
+            .await
+            .unwrap();
+        let _ = s.read(&mut [0u8; 1]).await;
+    });
+    assert_eq!(
+        driver(port).check_auth().await.unwrap_err().code,
+        ErrorCode::Auth
+    );
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    assert_eq!(
+        driver(port).check_auth().await.unwrap_err().code,
+        ErrorCode::Unreachable
+    );
+}

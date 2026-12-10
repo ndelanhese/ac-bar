@@ -4,12 +4,14 @@ version = 4
 
 [[package]]
 name = "ac-bar"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aes",
  "apple-native-keyring-store",
  "dirs",
+ "form_urlencoded",
  "futures-util",
+ "getrandom 0.4.4",
  "hex",
  "hmac",
  "if-addrs",
@@ -35,6 +37,7 @@ dependencies = [
  "window-vibrancy",
  "wiremock",
  "wry",
+ "zeroize",
 ]
 
 [[package]]

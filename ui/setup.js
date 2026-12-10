@@ -1,9 +1,11 @@
 // Setup screen controller (second view of the popover). Exposed as window.acbarSetup.create.
 // Host -> JS (routed by app.js): onSetup(view), onRemotes(result), onSetupResult(result),
-// onDiscovered(result), onHubs(result).
-// JS -> host: setup_get, setup_close, setup_load_remotes, setup_save, discover_midea, tuya_list_hubs.
-// Secrets go to the host once, on Load remotes / Find my hubs / Save; the host only ever answers
-// with set/unset/unknown states.
+// onDiscovered(result), onHubs(result), onMideaCloud(result).
+// JS -> host: setup_get, setup_close, setup_load_remotes, setup_save, discover_midea, tuya_list_hubs,
+// midea_cloud_fetch.
+// Secrets go to the host once, on Load remotes / Find my hubs / Get token and key / Save; the host
+// only ever answers with set/unset/unknown states. The Midea password field is emptied as soon as
+// it is sent, and the fetched token and key never come back: the host keeps them for Save.
 (function () {
   const L = window.acbarLogic;
 
@@ -32,6 +34,13 @@
       findHubs: $('find-hubs'),
       findHubsStatus: $('find-hubs-status'),
       foundHubs: $('found-hubs'),
+      cloudGet: $('cloud-get'),
+      cloudGetLabel: $('cloud-get-label'),
+      cloudStatus: $('cloud-status'),
+      cloudMore: $('cloud-more'),
+      cloudRegion: $('f-cloud-region'),
+      keys: $('midea-keys'),
+      keysBtn: $('cloud-manual-btn'),
     };
     const inputs = {
       'midea.host': $('f-host'),
@@ -41,6 +50,8 @@
       'tuya.access_id': $('f-access-id'),
       'tuya.access_secret': $('f-access-secret'),
       'tuya.hub_ids': $('f-hubs'),
+      'midea.cloud_account': $('f-cloud-account'),
+      'midea.cloud_password': $('f-cloud-password'),
     };
 
     // { midea_token: 'set' | 'unset' | 'unknown', ... }; {} (= unknown) until the host answers.
@@ -61,6 +72,8 @@
     const SCAN_TIMEOUT_MS = 15000; // the host bounds a scan at 3 s; this only catches a lost reply
     const scanTimers = {};
     let scanSeq = 0; // request ids: a reply must echo the one in flight
+    let cloud = L.cloudInit(); // "Get token and key": the keys themselves stay in the host
+    let keysOpen = false; // "Enter token and key manually" was used
 
     // First key in `keys` that the locale has, else the last one (t falls back to the key).
     function tx(keys, params) {
@@ -82,7 +95,7 @@
       const v = function (f) { return inputs[f].value; };
       return {
         region: els.region.value,
-        midea: { name: mideaName, host: v('midea.host'), device_id: v('midea.device_id'), token: v('midea.token'), key: v('midea.key') },
+        midea: { name: mideaName, host: v('midea.host'), device_id: v('midea.device_id'), token: v('midea.token'), key: v('midea.key'), cloud: L.cloudReady(cloud) },
         tuya: { access_id: v('tuya.access_id'), access_secret: v('tuya.access_secret'), hub_ids: v('tuya.hub_ids') },
         remotes: remotes,
       };
@@ -146,6 +159,9 @@
         else validateOne(field);
       }
       if (field.indexOf('midea.') === 0) renderRooms();
+      // Fetched keys belong to one unit; typing a token by hand replaces them.
+      if (field === 'midea.host' || field === 'midea.device_id') resetCloud();
+      if ((field === 'midea.token' || field === 'midea.key') && L.cloudReady(cloud)) resetCloud();
     }
 
     // ---------- Secrets ----------
@@ -168,11 +184,14 @@
       els.form.querySelectorAll('[data-secret]').forEach(function (row) {
         const input = row.querySelector('input');
         const state = secretStates[row.dataset.secret] || 'unknown';
+        const ready = L.cloudReady(cloud) && row.dataset.secret.indexOf('midea_') === 0;
         row.classList.toggle('is-saved', state === 'set');
-        if (state === 'set') input.setAttribute('placeholder', t('setup.secret.saved'));
+        row.classList.toggle('is-ready', ready);
+        if (ready) input.setAttribute('placeholder', t('setup.cloud.ready_field'));
+        else if (state === 'set') input.setAttribute('placeholder', t('setup.secret.saved'));
         else if (state === 'unknown') input.setAttribute('placeholder', t('setup.secret.unknown_short'));
         else input.removeAttribute('placeholder');
-        const showNote = state === 'unknown';
+        const showNote = state === 'unknown' && !ready;
         if (showNote || row.querySelector('.f-keychain')) {
           const note = keychainNote(row, input);
           note.hidden = !showNote;
@@ -194,6 +213,11 @@
         btn.setAttribute('aria-pressed', String(show));
         btn.querySelector('use').setAttribute('href', show ? '#i-eye-off' : '#i-eye');
       });
+    }
+
+    // The own-account password never outlives the screen: cleared on close and on hide too.
+    function forgetPassword() {
+      inputs['midea.cloud_password'].value = '';
     }
 
     function hideSecrets() {
@@ -343,7 +367,7 @@
 
     function setBusy(which, on) {
       busy[which] = on;
-      const btn = { load: els.load, save: els.save, findAc: els.findAc, findHubs: els.findHubs }[which];
+      const btn = { load: els.load, save: els.save, findAc: els.findAc, findHubs: els.findHubs, cloudGet: els.cloudGet }[which];
       btn.classList.toggle('is-busy', on);
       btn.setAttribute('aria-busy', String(on));
       btn.setAttribute('aria-disabled', String(on));
@@ -421,6 +445,7 @@
       setFieldError('midea.device_id', null);
       renderManual();
       renderRooms();
+      resetCloud();
       setStatus(els.findAcStatus, t('setup.discover.filled'), 'ok');
       opts.measure();
     }
@@ -495,6 +520,126 @@
       setStatus(els.findAcStatus, st[0], st[1]);
       renderManual();
       opts.measure();
+    }
+
+    // ---------- Get token and key (Midea cloud) ----------
+
+    function renderKeys() {
+      els.keys.hidden = !keysOpen;
+      els.keysBtn.hidden = keysOpen;
+      els.keysBtn.setAttribute('aria-expanded', String(keysOpen));
+    }
+
+    function openKeys() {
+      keysOpen = true;
+      renderKeys();
+    }
+
+    function cloudText() {
+      if (cloud.phase === 'busy') return [t('setup.cloud.loading'), null];
+      if (cloud.phase === 'ready') return [t('setup.cloud.ready'), 'ok'];
+      if (cloud.phase === 'failed') {
+        const m = L.cloudMessage(cloud.err, cloud.lan, cloud.own);
+        const wait = L.cloudCooldown(cloud, Date.now());
+        const cool = wait ? t('setup.cloud.cooldown', { seconds: wait }) : '';
+        // Field problems are shown under the field itself.
+        if (L.fieldForDetail(cloud.err && cloud.err.detail)) return [cool, cool ? 'error' : null];
+        const msg = tx(m.keys) + (m.hint ? ' ' + t(m.hint) : '') + (cool ? ' ' + cool : '');
+        return [msg, 'error'];
+      }
+      return ['', null];
+    }
+
+    function renderCloud() {
+      const again = cloud.phase === 'ready' || cloud.phase === 'failed';
+      els.cloudGetLabel.textContent = t(again ? 'setup.cloud.again' : 'setup.cloud.get');
+      // Once the keys wait for Save, Save is the main action here.
+      const ready = L.cloudReady(cloud);
+      els.cloudGet.classList.toggle('primary-btn', !ready);
+      els.cloudGet.classList.toggle('pill-btn', ready);
+      const st = cloudText();
+      setStatus(els.cloudStatus, st[0], st[1]);
+      renderSecretPlaceholders();
+      opts.measure();
+    }
+
+    // Forget fetched keys (another unit, typed by hand, saved, setup reopened); a reply still on
+    // its way is then dropped.
+    function resetCloud() {
+      const next = L.cloudReduce(cloud, { type: 'reset' });
+      if (next === cloud) return;
+      cloud = next;
+      clearTimeout(scanTimers.cloudGet);
+      setBusy('cloudGet', false);
+      renderCloud();
+    }
+
+    function getKeys() {
+      const f = readForm();
+      const account = inputs['midea.cloud_account'].value;
+      const password = inputs['midea.cloud_password'].value;
+      const errs = L.cloudCheck(f, account, password);
+      setFieldError('midea.cloud_account', errs['midea.cloud_account'] || null);
+      setFieldError('midea.cloud_password', errs['midea.cloud_password'] || null);
+      if (errs.unit) {
+        setStatus(els.cloudStatus, t('setup.cloud.need_unit'), 'error');
+        els.findAc.focus();
+        return;
+      }
+      const first = ['midea.cloud_account', 'midea.cloud_password'].find(function (k) { return errs[k]; });
+      if (first) {
+        setStatus(els.cloudStatus, '');
+        els.cloudMore.open = true;
+        inputs[first].focus();
+        return;
+      }
+      const own = L.cloudOwn(account, password);
+      const wait = own ? L.cloudCooldown(cloud, Date.now()) : 0;
+      if (wait) {
+        setStatus(els.cloudStatus, t('setup.cloud.cooldown', { seconds: wait }), 'error');
+        return;
+      }
+      const id = ++scanSeq;
+      const next = L.cloudReduce(cloud, { type: 'start', id: id, own: own, now: Date.now() });
+      if (next === cloud) return; // one at a time
+      cloud = next;
+      setBusy('cloudGet', true);
+      clearTimeout(scanTimers.cloudGet);
+      scanTimers.cloudGet = setTimeout(function () { onMideaCloud(null, true); }, SCAN_TIMEOUT_MS);
+      post(L.cloudRequest(f, { region: els.cloudRegion.value, account: account, password: password }, id));
+      // Sent once: the password is not kept here either.
+      inputs['midea.cloud_password'].value = '';
+      renderCloud();
+    }
+
+    function onMideaCloud(result, timedOut) {
+      const next = L.cloudReduce(cloud, timedOut ? { type: 'timeout' } : { type: 'result', result: result, now: Date.now() });
+      if (next === cloud) return;
+      cloud = next;
+      clearTimeout(scanTimers.cloudGet);
+      setBusy('cloudGet', false);
+      inputs['midea.cloud_password'].value = '';
+      const wait = L.cloudCooldown(cloud, Date.now());
+      clearTimeout(scanTimers.cloudCool);
+      // Drop the "try again in" line once the wait is over (one update, not a ticking count).
+      if (wait) scanTimers.cloudCool = setTimeout(renderCloud, wait * 1000 + 50);
+      if (cloud.phase === 'ready') {
+        setFieldError('midea.token', null);
+        setFieldError('midea.key', null);
+        els.save.focus(); // the next step; the result itself is announced by the status line
+      }
+      const field = cloud.phase === 'failed' ? L.fieldForDetail(cloud.err && cloud.err.detail) : null;
+      if (field === 'midea.cloud_account' || field === 'midea.cloud_password') {
+        setFieldError(field, cloud.err.detail);
+        els.cloudMore.open = true;
+        inputs[field].focus();
+      }
+      if (field === 'midea.host' || field === 'midea.device_id') {
+        manualOpen = true;
+        renderManual();
+        setFieldError(field, cloud.err.detail);
+      }
+      renderCloud();
     }
 
     // ---------- Find: Tuya hubs ----------
@@ -600,6 +745,7 @@
         manualOpen = true;
         renderManual();
       }
+      if (errs['midea.token'] || errs['midea.key']) openKeys();
       if (fields.length) {
         setStatus(els.status, t('setup.fix_fields'), 'error');
         // First invalid field in reading order, not in validation order.
@@ -703,6 +849,12 @@
       setBusy('save', false);
       const r = result || {};
       if (r.ok) {
+        // Fetched keys are in the Keychain now (the host dropped its copy).
+        if (L.cloudReady(cloud)) {
+          secretStates.midea_token = 'set';
+          secretStates.midea_key = 'set';
+        }
+        resetCloud();
         // Typed secrets are now in the Keychain: forget them here.
         Object.keys(inputs).forEach(function (k) {
           const input = inputs[k];
@@ -720,11 +872,18 @@
         return;
       }
       const e = r.err || {};
+      if (e.detail === 'midea_cloud_expired') {
+        // The host no longer holds the fetched keys: get them again.
+        resetCloud();
+        setStatus(els.cloudStatus, errorText(e), 'error');
+        els.cloudGet.focus();
+      }
       const field = L.fieldForDetail(e.detail);
       if (field === 'midea.host' || field === 'midea.device_id') {
         manualOpen = true;
         renderManual();
       }
+      if (field === 'midea.token' || field === 'midea.key') openKeys();
       if (field) {
         setFieldError(field, e.detail);
         const input = rowFor(field) && rowFor(field).querySelector('input, select');
@@ -745,6 +904,12 @@
     els.load.addEventListener('click', loadRemotes);
     els.findAc.addEventListener('click', findAc);
     els.findHubs.addEventListener('click', findHubs);
+    els.cloudGet.addEventListener('click', getKeys);
+    els.keysBtn.addEventListener('click', function () {
+      openKeys();
+      inputs['midea.token'].focus();
+      opts.measure();
+    });
     els.manualBtn.addEventListener('click', function () {
       manualOpen = true;
       renderManual();
@@ -753,15 +918,26 @@
     });
     // Keep focus (and any blur-triggered error lines) where they are on press: otherwise a
     // layout shift between mousedown and mouseup moves the button and the click is lost.
-    [els.load, els.save, els.findAc, els.findHubs].forEach(function (b) {
+    [els.load, els.save, els.findAc, els.findHubs, els.cloudGet].forEach(function (b) {
       b.addEventListener('mousedown', function (e) { e.preventDefault(); });
     });
     els.form.querySelectorAll('.reveal').forEach(wireReveal);
+    // Disclosures change the popover's height.
+    els.form.querySelectorAll('details').forEach(function (d) {
+      d.addEventListener('toggle', function () { opts.measure(); });
+    });
 
     return {
       open: function () {
         hideSecrets();
         reopenScans();
+        // The host forgot fetched keys when setup closed (and disowns a fetch still running).
+        resetCloud();
+        setStatus(els.cloudStatus, '');
+        inputs['midea.cloud_password'].value = '';
+        // Rows with a typed token or key stay visible so nothing is sent unseen.
+        keysOpen = !!(inputs['midea.token'].value || inputs['midea.key'].value);
+        renderKeys();
         setStatus(els.status, '');
         post({ type: 'setup_get' });
       },
@@ -770,6 +946,8 @@
       onSetupResult: onSetupResult,
       onDiscovered: function (r) { onDiscovered(r, false); },
       onHubs: function (r) { onHubs(r, false); },
+      onMideaCloud: function (r) { onMideaCloud(r, false); },
+      forgetPassword: forgetPassword,
       // Locale changed (onInit after the view was built): refresh generated labels.
       relabel: function () {
         els.form.querySelectorAll('.reveal').forEach(function (btn) {
@@ -789,6 +967,7 @@
           const a = scanText(acScan, 'setup.discover', 'midea');
           setStatus(els.findAcStatus, a[0], a[1]);
         }
+        renderCloud();
         if (hubScan.phase !== 'idle' && hubScan.phase !== 'busy') {
           renderFoundHubs();
           const h = scanText(hubScan, 'setup.hubs', 'tuya_ir');

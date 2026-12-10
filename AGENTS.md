@@ -6,8 +6,9 @@ Guidance for coding agents (and humans) working in this repository.
 
 ac-bar is a macOS menu bar app in Rust that controls air conditioners from one popover:
 
-- **Midea** units over the local network (Midea V3 LAN protocol; token and key fetched once
-  with msmart-ng; the unit accepts one local connection at a time).
+- **Midea** units over the local network (Midea V3 LAN protocol; token and key fetched once in
+  setup with one click: msmart-ng's public method, no account, own account optional, msmart-ng
+  in a terminal as a fallback; the unit accepts one local connection at a time).
 - **Tuya IR** units (any AC behind a Tuya infrared blaster) through the Tuya cloud API. IR is
   one-way, so the UI shows the last command sent, never a read-back state.
 
@@ -15,8 +16,8 @@ Stack: `tao` (event loop) + `wry` (WKWebView popover) + `tray-icon` + `window-vi
 main thread; `tokio` and `reqwest` (rustls with the macOS trust store, system proxy) for I/O.
 The UI is plain HTML/CSS/JS in `ui/`, embedded in the binary. English and pt-BR are shipped.
 Status: alpha. Unit and integration tested; Midea discovery found a unit on a real LAN (same
-result as msmart-ng). Midea control, Tuya control and the Tuya hub listing are still unverified
-on real hardware.
+result as msmart-ng). Midea control, Tuya control, the Tuya hub listing and the Midea cloud
+"Get token and key" are still unverified on real hardware / a real account.
 
 ## Repository layout
 
@@ -34,6 +35,7 @@ on real hardware.
 | `src/store.rs` | `~/.config/ac-bar/state.json`: last sent state of IR ACs; `write_private` (atomic, `0600`) |
 | `src/prefs.rs` | `~/.config/ac-bar/prefs.json`: app preferences (`onboarding_done`); never settings or secrets |
 | `src/login_item.rs` | Start at login: `LoginItem` seam over `SMAppService.mainApp`, `FakeLoginItem` for tests/demo |
+| `src/midea_cloud.rs` | Midea cloud (NetHome Plus defaults, SmartHome own account): token/key fetch, pending-keys slot |
 | `src/discovery.rs` | Midea UDP discovery ("Find my air conditioner"): reply parser, scan loop, UDP transport |
 | `src/net.rs`, `src/diagnose.rs` | VPN-aware networking (interface binding, failure classification) and `ac-bar diagnose` |
 | `src/i18n.rs`, `locales/*.json` | Locale detection and dictionaries shared by Rust and the UI |
@@ -133,6 +135,39 @@ a workflow lint on `macos-latest`.
   key or IP. API-not-subscribed/permission codes are `Remote` with `tuya_*` detail tokens
   (`tuya_ir::DETAIL_TOKENS`), not `Auth`. Bounded by `HUB_LIST_TIMEOUT` (12 s, below the UI's
   15 s); names lose control and bidi characters. One listing at a time (`App::listing_hubs`).
+- **Midea cloud ("Get token and key").** Default path = what `msmart-ng discover` does with no
+  account: NetHome Plus cloud, msmart-ng's **public default account** for the chosen region
+  (US default, DE, KR; no automatic region hopping). Those defaults (base URL, app id/key,
+  accounts, default region) are the public msmart-ng library constants and live **only** in the
+  one commented constant block at the top of `src/midea_cloud.rs`, checked against the oracle
+  fixture; never copy them elsewhere (UI, mock, docs examples, logs). A refused default account
+  is `midea_cloud_default_refused`, never "wrong password". Optional own account = the user's
+  SmartHome email + password: the password arrives once in `midea_cloud_fetch`, is a `Zeroizing`
+  `Password`, is never logged, persisted, put in `ErrorInfo.detail` or echoed, and drops when
+  the fetch ends; non-ASCII passwords are refused (`midea_cloud_password_unsupported`, as
+  msmart-ng), never sent as a UTF-8 hash. The HTTP client is `net::cloud_http_client`: never
+  follows redirects (a 3xx is `midea_cloud_unavailable`; bodies carry login hashes and session
+  ids) and is https-only. One attempt per request (no retry loops), `REQUEST_TIMEOUT` per call,
+  `FETCH_TIMEOUT` (13 s, below the UI's 15 s) overall, bodies capped at `MAX_BODY` while
+  streaming, the cloud's `msg` never copied (fixed `midea_cloud_*` tokens,
+  `midea_cloud::DETAIL_TOKENS`). The pair is confirmed with `MideaDriver::check_auth` (one
+  handshake, msmart-ng's endian order: little, then big only on an `Auth` rejection; once the
+  unit rejected a pair, any later failure is `midea_cloud_keys_rejected`). For a unit already
+  configured the handshake holds that AC's `send_lock` (`Service::midea_lock`), so it never
+  overlaps a refresh or command; a unit not saved yet has no slot and nothing else talks to it
+  (residual: the phone app can still hold the unit's one connection). Host bookkeeping is the
+  pure `midea_cloud::CloudFlow` (one fetch at a time, `scan_busy`, replies echo the id, a
+  disowned reply is dropped); `--demo` never touches the network (`demo_keys` binds zero keys
+  to the requested unit). The UI waits 30 s before another own-account try after
+  `wrong_password`/`rate_limited` (`cloudCooldown`) and clears the password on send, error,
+  setup close and popover hide.
+- **Pending keys slot.** Fetched keys live only in `App::cloud` (`CloudFlow` -> `midea_cloud::Pending`,
+  host memory, bound to the device id). Never sent to the UI (`onMideaCloud` says ok or why
+  not), never written anywhere but the Keychain by `setup::use_cloud_keys` + `save` (same hex
+  checks and single Keychain attempt as typed keys). Cleared on a successful save (`Rebuild` ->
+  `CloudFlow::saved`),
+  `setup_close`, page reload, a new fetch and after `PENDING_TTL` (10 min, generation-checked
+  timer); a popover blur does not clear it. A missing slot on Save is `midea_cloud_expired`.
 - **Releases are local.** Built with `scripts/make-dmg.sh` on the maintainer's Mac and uploaded with
   `gh release create` (`docs/RELEASING.md`). No release workflow, no secrets in CI.
 
@@ -157,6 +192,10 @@ a workflow lint on `macos-latest`.
   dependency on the system locale. Real hardware checks live in `examples/*_smoke.rs` only.
 - Midea protocol tests use `tests/fixtures/midea_vectors.json`, generated by
   `tools/gen_midea_vectors.py` from msmart-ng with dummy token/key (see the script header).
+  Midea cloud signing (both clouds), password hashes, udpid and the public default constants come
+  from `tools/gen_midea_cloud_vectors.py` (`tests/fixtures/midea_cloud_vectors.json`, synthetic
+  inputs only); the HTTP flow is tested with wiremock (`tests/midea_cloud.rs`), never the real
+  Midea cloud.
   Discovery replies come from `tools/gen_discovery_vectors.py` (`tests/fixtures/midea_discovery.json`):
   built with msmart-ng's encryptor and decoded by its own discovery code, dummy values only.
 - Time-dependent service tests use tokio's paused clock where possible.
@@ -185,3 +224,6 @@ Conventional Commits in English (`feat:`, `fix:`, `docs:`, `test:`, `chore:`, `s
   first launch once in System Settings > Privacy & Security > Open Anyway.
 - Temperatures are whole degrees Celsius, 16 to 30.
 - Not yet verified against real Midea/Tuya hardware or a real corporate VPN.
+- "Get token and key" relies on Midea's cloud and msmart-ng's public default accounts, which
+  Midea can lock or change; own account (SmartHome global server only, no China server or region
+  re-routing) and msmart-ng in a terminal are the fallbacks.

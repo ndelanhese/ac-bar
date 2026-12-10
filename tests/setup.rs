@@ -409,3 +409,95 @@ fn hub_creds_validates_region_and_typed_credentials() {
     let c = hub_creds(&req(us, "id"), None).unwrap();
     assert_eq!((c.base_url.as_str(), c.access_id.as_str()), (us, "id"));
 }
+
+// ---------- Keys fetched from the Midea cloud (pending slot) ----------
+
+fn cloud_request(device_id: &str, typed: bool) -> SaveRequest {
+    let mut secrets = serde_json::json!({});
+    if typed {
+        secrets = serde_json::json!({ "midea_token": TOKEN, "midea_key": KEY });
+    }
+    serde_json::from_value(serde_json::json!({
+        "tuya_base_url": "https://openapi.tuyaeu.com",
+        "midea": { "name": "Living room", "host": "192.168.1.50", "device_id": device_id },
+        "midea_cloud_keys": true,
+        "secrets": secrets,
+    }))
+    .unwrap()
+}
+
+fn pending_for(device_id: u64) -> ac_bar::midea_cloud::Pending {
+    let mut p = ac_bar::midea_cloud::Pending::default();
+    let keys = ac_bar::midea_cloud::Keys::new(TOKEN, KEY).unwrap();
+    p.put(device_id, keys, std::time::Instant::now());
+    p
+}
+
+#[test]
+fn cloud_keys_are_saved_to_the_keychain_and_never_to_the_config() {
+    let _k = mock_keychain();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let mut req = cloud_request("151732605164864", false);
+    setup::use_cloud_keys(
+        &mut req,
+        &pending_for(151732605164864),
+        std::time::Instant::now(),
+    )
+    .unwrap();
+    setup::save(&path, req).unwrap();
+    assert_eq!(secrets::get(secrets::MIDEA_TOKEN).unwrap(), TOKEN);
+    assert_eq!(secrets::get(secrets::MIDEA_KEY).unwrap(), KEY);
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains(&TOKEN[..16]) && !text.contains(&KEY[..16]));
+}
+
+#[test]
+fn cloud_keys_missing_expired_or_for_another_unit_is_expired() {
+    let now = std::time::Instant::now();
+    for (pending, at) in [
+        (ac_bar::midea_cloud::Pending::default(), now),
+        (pending_for(42), now),
+        (
+            pending_for(151732605164864),
+            now + ac_bar::midea_cloud::PENDING_TTL + std::time::Duration::from_secs(1),
+        ),
+    ] {
+        let mut req = cloud_request("151732605164864", false);
+        let e = setup::use_cloud_keys(&mut req, &pending, at).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Invalid);
+        assert_eq!(e.detail.as_deref(), Some("midea_cloud_expired"));
+        assert!(req.secrets.midea_token.is_none(), "nothing injected");
+    }
+}
+
+#[test]
+fn without_the_cloud_flag_the_three_state_rules_are_unchanged() {
+    let _k = mock_keychain();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    // Flag off, blank secrets, Keychain empty: still token_missing, the slot is ignored.
+    let mut req = cloud_request("151732605164864", false);
+    req.midea_cloud_keys = false;
+    setup::use_cloud_keys(
+        &mut req,
+        &pending_for(151732605164864),
+        std::time::Instant::now(),
+    )
+    .unwrap();
+    assert!(req.secrets.midea_token.is_none());
+    let e = setup::save(&path, req).unwrap_err();
+    assert_eq!(e.detail.as_deref(), Some("token_missing"));
+}
+
+#[test]
+fn cloud_flag_with_typed_secrets_is_refused() {
+    let mut req = cloud_request("151732605164864", true);
+    let e = setup::use_cloud_keys(
+        &mut req,
+        &pending_for(151732605164864),
+        std::time::Instant::now(),
+    )
+    .unwrap_err();
+    assert_eq!(e.detail.as_deref(), Some("config_invalid"));
+}

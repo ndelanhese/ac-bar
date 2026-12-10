@@ -546,3 +546,36 @@ async fn a_panicking_task_still_yields_a_reply() {
     assert_eq!(ids, ["a", "b"]);
     assert!(views.iter().all(|v| v.state.as_ref().unwrap_err() == &e));
 }
+
+fn midea_cfg() -> Config {
+    Config {
+        acs: vec![AcConfig {
+            id: "midea".into(),
+            name: "Living room".into(),
+            kind: Kind::Midea {
+                host: "192.168.1.50".into(),
+                device_id: 20015998343868,
+            },
+        }],
+        ..Default::default()
+    }
+}
+
+/// "Get token and key" checks the pair with a handshake: it must not overlap the AC's own I/O.
+#[tokio::test(start_paused = true)]
+async fn midea_lock_serializes_the_cloud_check_with_commands() {
+    let fake = Fake::ok();
+    let map: HashMap<String, Arc<dyn AcBackend>> =
+        HashMap::from([("midea".to_string(), fake.clone() as Arc<dyn AcBackend>)]);
+    let svc = Arc::new(Service::with_backends(midea_cfg(), map));
+    assert!(svc.midea_lock(1).is_none(), "unknown unit: nothing to take");
+    let lock = svc.midea_lock(20015998343868).expect("configured unit");
+    let guard = lock.lock().await;
+    let s = svc.clone();
+    let cmd = tokio::spawn(async move { s.command("midea", Command::SetPower(true)).await });
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(fake.sent().is_empty(), "command waited for the check");
+    drop(guard);
+    cmd.await.unwrap().unwrap();
+    assert_eq!(fake.sent().len(), 1);
+}

@@ -1,7 +1,7 @@
 // Popover controller: renders AcView[] from the host and posts IPC messages back.
 // Host -> JS: window.acbar.onInit / onState / onError / onShow (every show) / onHide (every
 // hide) / setSolidSurface, the setup replies onSetup / onRemotes / onSetupResult / onDiscovered /
-// onHubs, and the onboarding ones onOnboarding / onLoginItem / onProbe.
+// onHubs / onMideaCloud, and the onboarding ones onOnboarding / onLoginItem / onProbe.
 // JS -> host: window.ipc.postMessage(JSON.stringify(msg)); get_state, command, hide, resize
 // (natural content height, see ui/README.md), the setup_* messages (ui/setup.js) and the
 // onboarding_* / login_item_* / local_network_probe messages (ui/onboarding.js).
@@ -355,6 +355,7 @@
 
   function closeSetup() {
     if (view !== 'setup') return;
+    setup.forgetPassword();
     showView('main');
     els.settings.focus();
     post({ type: 'setup_close' });
@@ -472,12 +473,14 @@
       debouncer.flush();
       stopTicker();
       setup.hideSecrets();
+      setup.forgetPassword();
     },
     onSetup: function (v) { setup.onSetup(v); },
     onRemotes: function (r) { setup.onRemotes(r); },
     onSetupResult: function (r) { setup.onSetupResult(r); },
     onDiscovered: function (r) { setup.onDiscovered(r); },
     onHubs: function (r) { setup.onHubs(r); },
+    onMideaCloud: function (r) { setup.onMideaCloud(r); },
     onLoginItem: function (r) { onboarding.onLoginItem(r); },
     onProbe: function (r) { onboarding.onProbe(r); },
     // First run (done: false): the welcome screens replace the list until finished or skipped.

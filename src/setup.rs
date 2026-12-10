@@ -117,6 +117,10 @@ pub struct SaveRequest {
     pub tuya: Vec<TuyaIn>,
     #[serde(default)]
     pub secrets: SecretsIn,
+    /// Use the token and key that "Get token and key" left in the host's pending slot
+    /// ([`use_cloud_keys`]); the UI never holds them.
+    #[serde(default)]
+    pub midea_cloud_keys: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -473,4 +477,31 @@ pub fn view(
         "keychain_error": keychain_error,
         "demo": demo,
     })
+}
+
+/// Save with "Get token and key": copies the pending keys (bound to this Midea device id, still
+/// fresh) into the request as if typed, so [`save`] validates and writes them like the manual
+/// path. Nothing waiting is `midea_cloud_expired`; the flag next to typed secrets is refused.
+/// The slot itself is cleared by the caller once the save succeeded.
+pub fn use_cloud_keys(
+    req: &mut SaveRequest,
+    pending: &crate::midea_cloud::Pending,
+    now: std::time::Instant,
+) -> Result<(), ErrorInfo> {
+    if !req.midea_cloud_keys {
+        return Ok(());
+    }
+    let typed = |s: &Option<Secret>| s.as_ref().and_then(Secret::value).is_some();
+    if typed(&req.secrets.midea_token) || typed(&req.secrets.midea_key) {
+        return Err(invalid("config_invalid"));
+    }
+    let keys = req
+        .midea
+        .as_ref()
+        .and_then(|m| m.device_id.trim().parse().ok())
+        .and_then(|id| pending.get(id, now))
+        .ok_or_else(|| invalid(crate::midea_cloud::EXPIRED))?;
+    req.secrets.midea_token = Some(Secret::from(keys.token()));
+    req.secrets.midea_key = Some(Secret::from(keys.key()));
+    Ok(())
 }

@@ -14,6 +14,47 @@ Versions from `cargo search`; APIs from Context7 docs. Pin only when a task firs
 | reqwest | 0.13 | rustls is the default TLS; `features = ["json"]`; `native-tls` is opt-in |
 | serde / toml / thiserror / dirs | 1 / 1 / 2 / 7 | already in use |
 
+## Midea cloud (researched 2026-12-10, feature "Get token and key")
+
+- Oracle: msmart-ng **2026.11.1** `msmart/cloud.py` (`NetHomePlusCloud`, `SmartHomeCloud`, their
+  `_Security`), `msmart/lan.py` (`Security.udpid`), `msmart/discover.py` (`_get_cloud`:
+  `NetHomePlusCloud(region, account, password)`; `_authenticate_device`: little-endian udpid
+  first, big-endian only after the unit rejects the pair with an `AuthenticationError`),
+  `msmart/cli.py` (`--region` choices = `CLOUD_CREDENTIALS` keys, default `DEFAULT_CLOUD_REGION`
+  "US"). Vectors: `tools/gen_midea_cloud_vectors.py` (synthetic inputs, oracle constants).
+- Default path (ruling 2026-12-10): `discover` with no account signs in to NetHome Plus
+  (`https://mapp.appsmb.com`, app id 1017) with the public default account of the region
+  (`NetHomePlusCloud.CLOUD_CREDENTIALS`, published in the library). Form POSTs; `sign` field =
+  sha256(path + sorted `k=v&...` (raw values) + app key); password = sha256(loginId +
+  sha256hex(pw) + app key); reply `{errorCode, msg, result}`; session id in later bodies. No
+  automatic region fallback in the oracle, so none in ac-bar. Deviations: no retries (oracle:
+  3 x 10 s on timeouts); an unlisted udpid moves on to the other byte order (oracle aborts).
+- Own account (optional): `SmartHomeCloud` (global server `https://mp-prod.appsmb.com`, app id
+  1010) with the user's email and password. msmart-ng's `--account` goes to NetHome Plus instead;
+  ac-bar uses SmartHome because MSmartHome is the current app (and NetHome Plus accounts can use
+  the default path anyway). SmartHome's own `CLOUD_CREDENTIALS` are not ported (`discover`
+  never uses them).
+- getToken on SmartHome needs `applianceCodes` (else code 3004) and only answers for the account
+  that owns the unit (empty tokenlist otherwise; 3201 when bound to another account):
+  msmart-ng PR #288, https://github.com/mill1000/midea-msmart/pull/288 (release 2026.8.1,
+  https://github.com/mill1000/midea-msmart/releases).
+- Error codes: 3101 wrong password, 3102 unknown account, 3106/3144 dead session, 3301 bad app
+  key, 7610 account locked (~5 min), 9999 transient, 65027 too many signed-in devices:
+  midea-local `midealocal/exceptions.py` (https://github.com/rokam/midea-local) and
+  midea-beautiful-air `cloud.py` (https://github.com/nbogojevic/midea-beautiful-air).
+  midea-local also returns both endian pairs and lets the device decide, and does a region
+  re-route (`/v1/unitcenter/router/user/name`, `/v1/multicloud/platform/user/route`) that
+  msmart-ng does not: not ported (region mismatch surfaces as 3102).
+- Google/Apple sign-in accounts have no password, so they cannot use the own-account path; the
+  default path needs no account (ruling 2026-12-10). No official Midea page on setting a password
+  for such accounts was found (searches 2026-12-10).
+- Crates: `zeroize` 1 (already in the tree via aws-lc-rs) wraps the password, access token and
+  keys; `Zeroizing<T>: Deserialize` needs the `serde` feature, so `Password` deserializes a
+  `String` and wraps it. `getrandom` 0.4 (already in Cargo.lock) for request nonces
+  (`getrandom::fill`). reqwest 0.13: per-request `RequestBuilder::timeout`, body read with
+  `Response::chunk` against a 64 KiB cap (Context7 docs). `.form()` is behind reqwest's `form`
+  feature (off here), so NetHome form bodies use `form_urlencoded` 1 (already in the tree via `url`).
+
 ## macOS menu-bar popover gotchas
 
 - **Main thread**: tray-icon must be created on the main thread AFTER the event loop is running
