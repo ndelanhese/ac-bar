@@ -188,7 +188,8 @@ How does this work? (the same steps are in the app)
   another one.
 - **Use my own Midea account (optional):** your Midea SmartHome (MSmartHome) email and password,
   signed in on Midea's SmartHome cloud. The password is sent only to Midea (over HTTPS, hashed
-  as the Midea app does), is never saved or logged and is wiped from memory after the call. This
+  as the Midea app does), is never saved or logged, and ac-bar drops it right after use (copies the OS, the web view or
+  the HTTP stack may keep in memory are outside its control). This
   needs an account with a password (Google/Apple sign-in accounts have none: use the one-click
   way) and works only for units added to that account.
 
@@ -379,7 +380,9 @@ each **Save** or **Load remotes** may ask once per Keychain item it needs.)
 | Get token and key (own account): "the password is wrong" | Not the Midea SmartHome password, or the account signs in with Apple/Google and has no password | Leave both account fields blank (no account is needed), or use the app's password. |
 | Get token and key (own account): "Midea doesn't know this email" | Typo, or an account of another Midea app or server | Check the email, or leave both fields blank. |
 | Get token and key (own account): "isn't in this Midea account" | The AC was added with another account, or only shared with you | Leave the account fields blank, or sign in with the account that added it. |
-| Get token and key: "paused sign-ins" | Too many tries (Midea locks for about 5 minutes) | Wait a few minutes and try again. |
+| Get token and key: "paused sign-ins" | Too many tries; Midea pauses sign-ins for a while | Wait a few minutes and try again. After a wrong password or a pause, the button waits 30 s before your own account can be tried again. |
+| Get token and key (own account): "only takes passwords made of letters, numbers and symbols found on a US keyboard" | The password has accents or other non-ASCII characters; Midea's sign-in (as msmart-ng implements it) only takes ASCII | Leave both account fields blank (no account is needed), or change the password in the Midea app. |
+| Get token and key (own account): "password is too long" | More than 256 characters | Use the no-account way, or a shorter password. |
 | Get token and key: "isn't answering" / "unexpected answer" / "refused the request" | The Midea cloud is down or changed | Try again later, or use **Enter token and key manually** with msmart-ng. |
 | Get token and key: "couldn't check them with your air conditioner" | The phone app holds the unit's only connection, the IP changed, or a VPN drops local traffic | Close the Midea app on the phone, run **Find my air conditioner** again, try with the VPN disconnected. |
 | Get token and key: "didn't accept the keys" | The device ID is not this unit's | Run **Find my air conditioner** again and pick the right unit. |
@@ -511,7 +514,8 @@ flowchart LR
   constant block in `src/midea_cloud.rs`) and sends the unit's device ID (and an id derived
   from it); nothing about you. With **Use my own Midea account**, your email and password go once to
   Midea's SmartHome cloud (`mp-prod.appsmb.com`), the password hashed the way the Midea app does;
-  it is never stored or logged and is wiped from memory after the call. In both cases the token
+  it is never stored or logged, and ac-bar drops it right after use (copies in the OS, the web
+  view or the HTTP stack are outside its control). In both cases the token
   and key never go back to the screen and wait for **Save** only in memory (10 minutes at most,
   dropped when the setup screen closes).
 - **Network:** Midea control traffic stays on your LAN; the only Midea cloud contact is "Get

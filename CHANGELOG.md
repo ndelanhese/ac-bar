@@ -15,7 +15,7 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   first, big-endian only when the unit rejects the pair, confirmed with a handshake. No terminal
   or Python needed; msmart-ng stays as a documented fallback.
 - Optional "Use my own Midea account" (Midea SmartHome email and password, SmartHome cloud). The
-  password is never stored and is wiped after the call. In both cases the keys never reach the
+  password is never stored and is dropped right after use. In both cases the keys never reach the
   UI and wait for Save in a host-side slot (cleared on save, setup close, a new fetch or after
   10 minutes).
 - A "How does this work?" guide in setup and actionable messages for every cloud error.

@@ -144,17 +144,28 @@ a workflow lint on `macos-latest`.
   is `midea_cloud_default_refused`, never "wrong password". Optional own account = the user's
   SmartHome email + password: the password arrives once in `midea_cloud_fetch`, is a `Zeroizing`
   `Password`, is never logged, persisted, put in `ErrorInfo.detail` or echoed, and drops when
-  the fetch ends. One attempt per request (no retry loops), `REQUEST_TIMEOUT` per call,
+  the fetch ends; non-ASCII passwords are refused (`midea_cloud_password_unsupported`, as
+  msmart-ng), never sent as a UTF-8 hash. The HTTP client is `net::cloud_http_client`: never
+  follows redirects (a 3xx is `midea_cloud_unavailable`; bodies carry login hashes and session
+  ids) and is https-only. One attempt per request (no retry loops), `REQUEST_TIMEOUT` per call,
   `FETCH_TIMEOUT` (13 s, below the UI's 15 s) overall, bodies capped at `MAX_BODY` while
   streaming, the cloud's `msg` never copied (fixed `midea_cloud_*` tokens,
   `midea_cloud::DETAIL_TOKENS`). The pair is confirmed with `MideaDriver::check_auth` (one
-  handshake, msmart-ng's endian order: little, then big only on an `Auth` rejection). One fetch
-  at a time (`App::fetching_cloud`, `scan_busy`), replies echo the id; `--demo` never touches
-  the network.
-- **Pending keys slot.** Fetched keys live only in `App::cloud_pending` (`midea_cloud::Pending`,
+  handshake, msmart-ng's endian order: little, then big only on an `Auth` rejection; once the
+  unit rejected a pair, any later failure is `midea_cloud_keys_rejected`). For a unit already
+  configured the handshake holds that AC's `send_lock` (`Service::midea_lock`), so it never
+  overlaps a refresh or command; a unit not saved yet has no slot and nothing else talks to it
+  (residual: the phone app can still hold the unit's one connection). Host bookkeeping is the
+  pure `midea_cloud::CloudFlow` (one fetch at a time, `scan_busy`, replies echo the id, a
+  disowned reply is dropped); `--demo` never touches the network (`demo_keys` binds zero keys
+  to the requested unit). The UI waits 30 s before another own-account try after
+  `wrong_password`/`rate_limited` (`cloudCooldown`) and clears the password on send, error,
+  setup close and popover hide.
+- **Pending keys slot.** Fetched keys live only in `App::cloud` (`CloudFlow` -> `midea_cloud::Pending`,
   host memory, bound to the device id). Never sent to the UI (`onMideaCloud` says ok or why
   not), never written anywhere but the Keychain by `setup::use_cloud_keys` + `save` (same hex
-  checks and single Keychain attempt as typed keys). Cleared on a successful save (`Rebuild`),
+  checks and single Keychain attempt as typed keys). Cleared on a successful save (`Rebuild` ->
+  `CloudFlow::saved`),
   `setup_close`, page reload, a new fetch and after `PENDING_TTL` (10 min, generation-checked
   timer); a popover blur does not clear it. A missing slot on Save is `midea_cloud_expired`.
 - **Releases are local.** Built with `scripts/make-dmg.sh` on the maintainer's Mac and uploaded with
