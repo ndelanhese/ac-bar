@@ -1,18 +1,19 @@
 # ac-bar
 
+[![CI](https://github.com/ndelanhese/ac-bar/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ndelanhese/ac-bar/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Platform: macOS 13+](https://img.shields.io/badge/platform-macOS%2013%2B-lightgrey.svg)
+![Rust 1.92+](https://img.shields.io/badge/rust-1.92%2B-orange.svg)
+
 A macOS menu bar app, written in Rust, that controls the air conditioners in a home from one
-popover: power, temperature, mode and fan speed, two clicks away from any app.
+popover: power, temperature, mode and fan speed, two clicks away from any app. It talks to
+**Midea** units directly over the local network and to **any AC behind a Tuya infrared
+blaster** through the Tuya cloud, keeps every secret in the macOS Keychain, and keeps working
+with a corporate VPN connected.
 
-It drives two kinds of units:
-
-- **Midea** (and Midea-made brands) over the local network, with the Midea V3 LAN protocol.
-  Fully local after a one-time token/key download; the state you see is read from the unit.
-- **Any AC behind a Tuya infrared blaster** (a "universal IR remote" paired in the Smart Life
-  app), through the Tuya cloud API. IR is one-way, so for these the app shows the last
-  command it sent.
-
-The UI follows the system language (English and Brazilian Portuguese today) and the system
-light/dark appearance.
+> **Status: alpha.** Built and unit/integration tested; **not yet verified against real
+> Midea/Tuya hardware or with a real corporate VPN.** See [Limitations](#limitations) and the
+> [Verification checklist](#verification-checklist). Reports from real setups are welcome.
 
 | Light | Dark |
 |---|---|
@@ -22,10 +23,26 @@ light/dark appearance.
 More states (errors, loading, pseudo-locale, empty state) are in
 [`docs/ui-screenshots/`](docs/ui-screenshots/).
 
+## Features
+
+- **Midea** (and Midea-made brands) over the local network with the Midea V3 LAN protocol.
+  Fully local after a one-time token/key download; the state you see is read from the unit.
+- **Any AC behind a Tuya IR blaster** (a "universal IR remote" paired in the Smart Life app),
+  through the Tuya cloud API. IR is one-way, so for these the app shows the last command it sent.
+- Power, temperature (debounced, optimistic), mode and fan speed per AC, in a native-feeling
+  translucent popover; no Dock icon.
+- **Guided in-app setup** with field validation and "Load remotes" for Tuya.
+- **Secrets only in the macOS Keychain**; plain settings in `~/.config/ac-bar/config.toml`.
+- **VPN-aware networking**: binds Midea traffic to the physical interface, uses the system
+  trust store and proxy for the cloud, explains failures, and ships `ac-bar diagnose`.
+- English and Brazilian Portuguese, following the system language; light/dark, reduced
+  motion, reduced transparency and increased contrast.
+- `--demo` mode with three fake ACs: try it without any hardware.
+
 ## Requirements
 
 - macOS 13 or later (Apple silicon or Intel).
-- Rust (stable, edition 2021) and the Xcode Command Line Tools: `xcode-select --install`,
+- Rust 1.92 or later (stable) and the Xcode Command Line Tools: `xcode-select --install`,
   then [rustup](https://rustup.rs).
 - For the Midea unit: Python 3.10+ once, to fetch the token and key with
   [msmart-ng](https://github.com/mill1000/midea-msmart). The Mac and the AC on the same network.
@@ -35,7 +52,10 @@ More states (errors, loading, pseudo-locale, empty state) are in
 
 ## Build and run
 
+There are no prebuilt binaries yet: build from source.
+
 ```sh
+git clone https://github.com/ndelanhese/ac-bar.git && cd ac-bar
 cargo run --release            # the real app (reads ~/.config/ac-bar/config.toml)
 cargo run -- --demo            # three fake ACs, no hardware, no Keychain, no config file
 cargo test                     # Rust tests (no network, no real Keychain)
@@ -314,9 +334,95 @@ the app fails. In that case check *System Settings > Privacy & Security > Local 
   again after a rebuild. The first connection can be denied while the system prompt is still
   showing: press Retry after answering it.
 
+## How it works
+
+```mermaid
+flowchart LR
+  tray["Menu bar icon<br/>(tray-icon)"] --> pop["Popover<br/>wry WebView + ui/"]
+  pop <-->|"IPC (JSON)"| host["App host<br/>tao event loop (main thread)"]
+  host --> svc["Service (tokio)<br/>per-AC lock, debounce,<br/>cache + pending temp"]
+  svc -->|AcBackend| midea["Midea driver<br/>V3 LAN protocol"]
+  svc -->|AcBackend| tuya["Tuya IR driver<br/>signed HTTPS"]
+  midea -->|"TCP 6444, bound to the<br/>physical interface"| unit["Midea AC"]
+  tuya -->|"system trust store + proxy"| cloud["Tuya cloud"] --> blaster["IR blaster"] --> ir["IR-controlled ACs"]
+  kc[("macOS Keychain<br/>token, key, Tuya credentials")] -.-> svc
+  cfg[("config.toml<br/>state.json")] -.-> svc
+```
+
+- The popover is plain HTML/CSS/JS embedded in the binary and served from a custom
+  `acbar://` scheme with a restrictive CSP. It talks to the host only through JSON IPC
+  messages (contract in [`ui/README.md`](ui/README.md)).
+- The `Service` owns one slot per AC. Sends and reads on the same AC are serialized (Midea
+  accepts a single local connection); different ACs never wait on each other. Temperature
+  changes are optimistic and debounced 400 ms, so holding `+` sends one command.
+- The Midea driver connects, does the V3 handshake, exchanges one request and disconnects,
+  all within a 3 s budget. The Tuya driver signs each request (HMAC-SHA256), caches the access
+  token and sends IR commands through the hub; the last sent state is kept in `state.json`.
+- Errors cross the IPC boundary as machine-readable codes plus detail tokens; the UI turns
+  them into localized messages and hints.
+
+## Security model
+
+- **Secrets** (Midea token and key, Tuya Access ID and Access Secret) are stored only in the
+  macOS Keychain under the service `ac-bar`. They are never written to `config.toml`,
+  `state.json`, logs, error details or IPC replies; the setup screen only learns whether
+  each one is set, unset or unknown, and never shows a saved value.
+- **Settings** (Midea IP and device ID, Tuya region, hub and remote IDs, room names) live in
+  `~/.config/ac-bar/config.toml`, written with `0600` permissions.
+- **Last IR state** (what was sent to each Tuya remote, and when) lives in
+  `~/.config/ac-bar/state.json`.
+- **Network:** Midea traffic stays on your LAN. Tuya traffic goes over HTTPS to the data center
+  you chose, verified against the macOS trust store. Nothing else is contacted; there is no
+  telemetry.
+- `ac-bar diagnose` reads only `config.toml` (no Keychain access) and prints no secrets.
+- To remove everything: delete `~/.config/ac-bar/` and the `ac-bar` items in *Keychain Access*.
+
+Found a vulnerability? See [SECURITY.md](SECURITY.md).
+
+## Verification checklist
+
+ac-bar has not yet been run against real hardware. If you have a Midea unit or a Tuya IR
+blaster, these checks are the most useful feedback (open an issue with the results):
+
+1. **Demo:** `cargo run -- --demo` shows three ACs; the popover opens under the menu bar icon,
+   on the display that has the icon (try with an external monitor too), and `Esc` closes it.
+2. **Keychain prompts:** build the bundle (`scripts/bundle.sh`), run setup and **Save**. macOS
+   asks once per item; after **Always Allow**, a restart reads them without prompting. Deny
+   once and check that the popover says "Setup needed" and the setup screen explains how to fix it.
+3. **Midea smoke (CLI):** with the phone app closed,
+   `MIDEA_HOST=<ip> MIDEA_DEVICE_ID=<id> MIDEA_TOKEN=<hex> MIDEA_KEY=<hex> cargo run --example midea_smoke -- get`,
+   then `-- set power on`, `-- set temp 24`, `-- set mode cool`, `-- set fan low`. With the
+   phone app open, `get` should return an `Unreachable` error, not hang.
+4. **Tuya smoke (CLI):**
+   `TUYA_ACCESS_ID=... TUYA_ACCESS_SECRET=... TUYA_BASE_URL=<your data center> cargo run --example tuya_smoke -- <hub_id> list`,
+   then `-- <hub_id> <remote_id> power on` and `-- <hub_id> <remote_id> temp 24`; the AC
+   should beep and react.
+5. **In the app:** power, temperature (press `+` several times quickly: one command is sent),
+   mode and fan on each AC. Midea shows the unit's real state after reopening the popover;
+   Tuya rows show "Command sent ... ago".
+6. **VPN:** run `ac-bar diagnose` with the VPN off and on and compare the `VERDICT` lines;
+   use the popover with the VPN on. Toggle the VPN while the app runs: no restart needed.
+7. **Sleep/wake:** close the lid for a few minutes, wake, open the popover: states refresh and
+   commands work without restarting.
+8. **Locale:** set macOS to Portuguese (Brazil) (*System Settings > General > Language &
+   Region*), restart the app: the popover, setup screen and the Local Network prompt are in
+   Portuguese.
+9. **Local Network permission:** on first Midea use from the `.app`, macOS asks for Local
+   Network access; after allowing it, Midea control works from the bundle.
+
 ## Project layout
 
 `src/` Rust (`main.rs` app, `service.rs` orchestration, `drivers/` Midea LAN and Tuya IR,
 `setup.rs` guided setup, `config.rs`, `secrets.rs`, `i18n.rs`); `ui/` the popover (plain
 HTML/CSS/JS, embedded in the binary, see `ui/README.md`); `locales/` translations shared by
 Rust and the UI; `docs/` design spec, plan and screenshots.
+
+## Contributing
+
+Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup,
+tests and PR checklist, and [AGENTS.md](AGENTS.md) for architecture invariants. Please follow
+the [Code of Conduct](CODE_OF_CONDUCT.md).
+
+## License
+
+[MIT](LICENSE). Not affiliated with Midea or Tuya; product names are trademarks of their owners.
