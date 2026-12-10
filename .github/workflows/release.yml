@@ -1,12 +1,12 @@
 name: Release
 
-# Tag vX.Y.Z (equal to the Cargo.toml version) -> universal DMG + SHA-256, build provenance
-# attestation and a GitHub Release. Manual runs (workflow_dispatch) are dry runs: they build and
-# upload the DMG as a workflow artifact only.
+# Tag vX.Y.Z (equal to the Cargo.toml version) -> universal, ad-hoc signed DMG + SHA-256, build
+# provenance attestation and a GitHub Release. Manual runs (workflow_dispatch) are dry runs: they
+# build and upload the DMG as a workflow artifact only.
 #
-# Signing and notarization are automatic once the secrets in docs/RELEASING.md exist; without
-# them the DMG is ad-hoc signed and not notarized. Secrets are only passed through `env` to the
-# steps that need them and are never echoed.
+# No secrets are used: the project ships ad-hoc signed builds and users approve the first launch
+# once (README > Install). Building runs in a job with a read-only token; only the small publish
+# job, which runs no project code, can write.
 
 on:
   push:
@@ -24,19 +24,12 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  release:
-    name: dmg
+  build:
+    name: build dmg
     runs-on: macos-latest
     timeout-minutes: 60
     permissions:
-      contents: write # create the GitHub Release
-      id-token: write # Sigstore certificate for the attestation
-      attestations: write # store the attestation
-    env:
-      # `secrets` cannot be used in a step `if:`; these flags can.
-      HAS_SIGNING: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 != '' && secrets.MACOS_CERTIFICATE_PASSWORD != '' && secrets.MACOS_CODESIGN_IDENTITY != '' }}
-      HAS_NOTARY_KEY: ${{ secrets.NOTARY_API_KEY_P8_BASE64 != '' && secrets.NOTARY_API_KEY_ID != '' && secrets.NOTARY_API_ISSUER_ID != '' }}
-      HAS_NOTARY_APPLE_ID: ${{ secrets.NOTARY_APPLE_ID != '' && secrets.NOTARY_TEAM_ID != '' && secrets.NOTARY_PASSWORD != '' }}
+      contents: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -60,44 +53,7 @@ jobs:
       - name: Tests
         run: cargo test --locked
 
-      - name: Import Developer ID certificate
-        if: env.HAS_SIGNING == 'true'
-        env:
-          P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
-          P12_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-        run: |
-          keychain="$RUNNER_TEMP/release.keychain-db"
-          keychain_password=$(openssl rand -base64 32)
-          echo "::add-mask::$keychain_password"
-          printf '%s' "$P12_BASE64" | base64 --decode >"$RUNNER_TEMP/cert.p12"
-          security create-keychain -p "$keychain_password" "$keychain"
-          security set-keychain-settings -lut 21600 "$keychain"
-          security unlock-keychain -p "$keychain_password" "$keychain"
-          security import "$RUNNER_TEMP/cert.p12" -P "$P12_PASSWORD" -f pkcs12 -k "$keychain" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" >/dev/null
-          # Prepend the temporary keychain to the search list (keeps the login keychain).
-          existing=()
-          while IFS= read -r k; do existing+=("$(printf '%s' "$k" | tr -d '"' | xargs)"); done < <(security list-keychains -d user)
-          security list-keychains -d user -s "$keychain" "${existing[@]}"
-          rm -f "$RUNNER_TEMP/cert.p12"
-          echo "KEYCHAIN_PATH=$keychain" >>"$GITHUB_ENV"
-
-      - name: Notary API key
-        if: env.HAS_SIGNING == 'true' && env.HAS_NOTARY_KEY == 'true'
-        env:
-          KEY_BASE64: ${{ secrets.NOTARY_API_KEY_P8_BASE64 }}
-        run: |
-          printf '%s' "$KEY_BASE64" | base64 --decode >"$RUNNER_TEMP/notary.p8"
-          echo "NOTARY_KEY_PATH=$RUNNER_TEMP/notary.p8" >>"$GITHUB_ENV"
-
       - name: Build universal DMG
-        env:
-          CODESIGN_IDENTITY: ${{ env.HAS_SIGNING == 'true' && secrets.MACOS_CODESIGN_IDENTITY || '' }}
-          NOTARY_KEY_ID: ${{ env.HAS_SIGNING == 'true' && env.HAS_NOTARY_KEY == 'true' && secrets.NOTARY_API_KEY_ID || '' }}
-          NOTARY_ISSUER_ID: ${{ env.HAS_SIGNING == 'true' && env.HAS_NOTARY_KEY == 'true' && secrets.NOTARY_API_ISSUER_ID || '' }}
-          NOTARY_APPLE_ID: ${{ env.HAS_SIGNING == 'true' && env.HAS_NOTARY_KEY != 'true' && env.HAS_NOTARY_APPLE_ID == 'true' && secrets.NOTARY_APPLE_ID || '' }}
-          NOTARY_TEAM_ID: ${{ secrets.NOTARY_TEAM_ID }}
-          NOTARY_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
         run: scripts/make-dmg.sh
 
       - name: Verify
@@ -106,10 +62,9 @@ jobs:
           (cd target/dmg && shasum -a 256 -c ./*.sha256)
           mnt=$(mktemp -d)
           hdiutil attach -readonly -nobrowse -mountpoint "$mnt" "$dmg" >/dev/null
-          lipo -info "$mnt/ac-bar.app/Contents/MacOS/ac-bar"
+          lipo -info "$mnt/ac-bar.app/Contents/MacOS/ac-bar" | grep -q 'x86_64 arm64\|arm64 x86_64'
           codesign --verify --strict --deep --verbose=2 "$mnt/ac-bar.app"
-          codesign -dv "$mnt/ac-bar.app" 2>&1 | grep -E '^(Identifier|Format|Authority|TeamIdentifier|Signature)='
-          if [ "$HAS_SIGNING" = true ]; then spctl -a -vv "$mnt/ac-bar.app"; fi
+          codesign -dv "$mnt/ac-bar.app" 2>&1 | grep -E '^(Identifier|Format|Signature)='
           AC_BAR_EXIT_AFTER_MS=3000 "$mnt/ac-bar.app/Contents/MacOS/ac-bar" --demo
           hdiutil detach "$mnt" >/dev/null
 
@@ -121,14 +76,34 @@ jobs:
             target/dmg/*.dmg.sha256
           if-no-files-found: error
 
+  publish:
+    name: attest and release
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the GitHub Release
+      id-token: write # Sigstore certificate for the attestation
+      attestations: write # store the attestation
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: ac-bar-dmg
+          path: dist
+
       - name: Attest build provenance
-        if: github.event_name == 'push'
         uses: actions/attest-build-provenance@v4
         with:
-          subject-path: target/dmg/*.dmg
+          subject-path: dist/*.dmg
 
       - name: Create GitHub Release
-        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -143,11 +118,5 @@ jobs:
           if grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then notes=(--notes-file "$RUNNER_TEMP/notes.md"); fi
           pre=()
           case "$version" in 0.*) pre=(--prerelease) ;; esac
-          gh release create "$GITHUB_REF_NAME" target/dmg/*.dmg target/dmg/*.dmg.sha256 \
+          gh release create "$GITHUB_REF_NAME" dist/*.dmg dist/*.dmg.sha256 \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "ac-bar $version" "${notes[@]}" "${pre[@]}"
-
-      - name: Clean up signing material
-        if: always()
-        run: |
-          if [ -n "${KEYCHAIN_PATH:-}" ]; then security delete-keychain "$KEYCHAIN_PATH" || true; fi
-          rm -f "$RUNNER_TEMP/notary.p8" "$RUNNER_TEMP/cert.p12"
