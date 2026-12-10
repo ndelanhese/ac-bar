@@ -79,7 +79,7 @@
   const saveMode = params.get('save') || '';
   const discoverMode = params.get('discover') || '';
   const hubsMode = params.get('hubs') || '';
-  // Documentation addresses (RFC 5737) and made-up ids only.
+  // The README example subnet (192.168.1.x) and made-up ids only.
   const UNITS = [
     { host: '192.168.1.50', port: 6444, device_id: '151732605164864', device_type: 172, version: 3 },
     { host: '192.168.1.51', port: 6444, device_id: '20015998343868', device_type: 172, version: 3 },
