@@ -823,8 +823,9 @@ impl App {
     }
 
     /// "Get token and key": ask the Midea cloud for the unit's token and key (msmart-ng's public
-    /// default account, or the user's own SmartHome account when given), confirm them with a handshake, and keep them in the pending slot for Save. The
-    /// reply says only ok or why not. The password lives in `req` and is wiped when it drops.
+    /// default account, or the user's own SmartHome account when given), confirm them with a
+    /// handshake, and keep them in the pending slot for Save. The reply says only ok or why not.
+    /// An own-account password lives in `req` and is wiped when it drops.
     fn midea_cloud_fetch(&mut self, req: FetchRequest) {
         let id = req.id;
         if self.fetching_cloud {

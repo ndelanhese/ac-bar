@@ -247,5 +247,8 @@
   "setup.cloud.region.KR": "Coreia do Sul",
   "setup.cloud.default.midea_cloud_device_not_found": "A nuvem da Midea não tinha chaves para este ar-condicionado. Tente outra região em Mais opções ou sua própria conta.",
   "error.detail.midea_cloud_default_refused": "A nuvem da Midea recusou o acesso público (a Midea pode ter mudado isso). Tente outra região ou sua própria conta em Mais opções, ou digite as chaves à mão.",
-  "error.detail.midea_cloud_region_invalid": "Escolha uma região da lista."
+  "error.detail.midea_cloud_region_invalid": "Escolha uma região da lista.",
+  "setup.cloud.default.midea_cloud_keys_rejected": "O ar-condicionado não aceitou as chaves que a Midea enviou. Tente outra região ou sua própria conta em Mais opções, ou digite as chaves à mão.",
+  "setup.cloud.default.midea_cloud_error": "A nuvem da Midea recusou o pedido. Tente outra região ou sua própria conta em Mais opções, ou digite as chaves à mão.",
+  "setup.cloud.default.midea_cloud_bad_reply": "A nuvem da Midea mandou uma resposta inesperada. Tente outra região ou sua própria conta em Mais opções, ou digite as chaves à mão."
 }

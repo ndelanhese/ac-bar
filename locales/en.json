@@ -247,5 +247,8 @@
   "setup.cloud.region.KR": "South Korea",
   "setup.cloud.default.midea_cloud_device_not_found": "Midea's cloud had no keys for this air conditioner. Try another region under More options, or your own account.",
   "error.detail.midea_cloud_default_refused": "Midea's cloud refused the public sign-in (Midea may have changed it). Try another region or your own account under More options, or enter the keys by hand.",
-  "error.detail.midea_cloud_region_invalid": "Pick a region from the list."
+  "error.detail.midea_cloud_region_invalid": "Pick a region from the list.",
+  "setup.cloud.default.midea_cloud_keys_rejected": "Your air conditioner didn't accept the keys Midea sent. Try another region or your own account under More options, or enter the keys by hand.",
+  "setup.cloud.default.midea_cloud_error": "Midea's cloud refused the request. Try another region or your own account under More options, or enter the keys by hand.",
+  "setup.cloud.default.midea_cloud_bad_reply": "Midea's cloud sent an unexpected answer. Try another region or your own account under More options, or enter the keys by hand."
 }

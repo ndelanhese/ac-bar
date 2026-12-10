@@ -53,8 +53,9 @@ pub enum IpcMsg {
     /// credentials once (blank: use the Keychain); they are never sent back.
     TuyaListHubs(HubsRequest),
     /// Setup "Get token and key": reply `onMideaCloud({id, ok: true} | {id, err, lan})`, same
-    /// one-at-a-time rules. Carries the Midea account and password once; the fetched keys wait
-    /// in the host's pending slot and are never sent back.
+    /// one-at-a-time rules. No account by default (msmart-ng's public default for `region`); an
+    /// optional own account and password travel once. The fetched keys wait in the host's
+    /// pending slot and are never sent back.
     MideaCloudFetch(FetchRequest),
 }
 
