@@ -19,6 +19,8 @@ The app (`src/main.rs`) embeds all of them except `mock.js` and serves them from
 ## Host contract
 
 - JS posts `{type:"get_state"}` once on load. The host answers with `onInit({locale, dict, fallbackDict, solidSurface})` and `onState(views)`, in any order (both are order-agnostic; a skeleton shows until the first `onState`).
+- After successful commands the host pushes `onState` built from its cache (no device read, so no extra Midea session), once no command is in flight (so another AC's optimistic edit is never reverted) and no snapshot is in flight; live reads happen on `get_state` (load, `onShow`, Retry).
+- If the WebKit content process dies the host reloads the page: the new page posts `get_state` and gets `onInit` again, plus `onShow` if the popover is visible.
 - `onError(acId, errorInfo)` shows an inline notice with retry (posts `get_state`) on that AC's card and rolls the card back to the last `onState` value (drops the optimistic edit). A following `onState` is not required.
 - `window.acbar.onShow()` (required): the host calls it each time the window is shown; replays the entrance and posts `get_state`.
 - JS posts `{type:"resize", height}` (integer CSS px, once per animation frame at most, only when it changes) with the popover's natural content height; the host clamps it to 200..=min(700, screen - 80) and resizes the window (width stays 340). The popover is capped at `100vh` with a scrolling list, so the value is `popover.offsetHeight - list.clientHeight + list.scrollHeight`, observed on the popover and on every card.

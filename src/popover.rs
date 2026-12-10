@@ -111,3 +111,38 @@ impl PageState {
         visible
     }
 }
+
+/// When the host pushes cached views after commands. A push replaces the UI's rows wholesale,
+/// so it waits until no command is in flight (else it would revert another AC's optimistic
+/// edit) and until an in-flight snapshot (which may predate the command) has landed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CachedPush {
+    in_flight: u32,
+    due: bool,
+}
+
+impl CachedPush {
+    pub fn command_started(&mut self) {
+        self.in_flight += 1;
+    }
+
+    /// A command finished (`ok`: it changed state). True = push cached views now.
+    pub fn command_finished(&mut self, ok: bool, snapshot_in_flight: bool) -> bool {
+        self.in_flight = self.in_flight.saturating_sub(1);
+        self.due |= ok;
+        !snapshot_in_flight && self.take()
+    }
+
+    /// A snapshot landed. True = push cached views now (a push deferred by it is due).
+    pub fn snapshot_landed(&mut self) -> bool {
+        self.take()
+    }
+
+    fn take(&mut self) -> bool {
+        let ready = self.due && self.in_flight == 0;
+        if ready {
+            self.due = false;
+        }
+        ready
+    }
+}

@@ -24,7 +24,7 @@ use ac_bar::setup::{self, SecretState, SecretStatus};
 use ac_bar::i18n::{self, Locale};
 use ac_bar::ipc::{self, js_call, IpcMsg};
 use ac_bar::model::{Command, ErrorCode, ErrorInfo};
-use ac_bar::popover::{self, PageState, Rect, Size, WIDTH};
+use ac_bar::popover::{self, CachedPush, PageState, Rect, Size, WIDTH};
 use ac_bar::service::{guarded, AcView, Service};
 use serde_json::{json, Value};
 use std::borrow::Cow;
@@ -217,9 +217,8 @@ struct App {
     hidden_at: Option<Instant>,
     snap_in_flight: bool,
     snap_queued: bool,
-    /// A command succeeded while a snapshot was in flight (that snapshot may predate it):
-    /// push the cached views once it lands.
-    cached_after_snap: bool,
+    /// When to push cached views after commands (all commands done, no snapshot in flight).
+    cached_push: CachedPush,
     debug: bool,
 }
 
@@ -447,8 +446,10 @@ impl App {
         });
     }
 
-    fn command(&self, ac: String, cmd: Command) {
+    fn command(&mut self, ac: String, cmd: Command) {
         let proxy = self.proxy.clone();
+        // Every path below ends in exactly one CommandOk/CommandFailed.
+        self.cached_push.command_started();
         let Some(svc) = self.service.clone() else {
             let _ = proxy.send_event(UserEvent::CommandFailed(ac, err_info(ErrorCode::Io, "service_not_ready")));
             return;
@@ -465,15 +466,10 @@ impl App {
         });
     }
 
-    /// After a command: refresh from the service cache (no device I/O, so no extra Midea
-    /// session per click). Live snapshots stay for popover show and Retry.
-    fn on_command_ok(&mut self, gen: u64) {
-        if gen != self.service_gen {
-            return;
-        }
-        if self.snap_in_flight {
-            self.cached_after_snap = true;
-        } else {
+    /// After commands: refresh from the service cache (no device I/O, so no extra Midea
+    /// session per click), once none is in flight. Live snapshots stay for show and Retry.
+    fn on_command_done(&mut self, ok: bool) {
+        if self.cached_push.command_finished(ok, self.snap_in_flight) {
             self.push_cached();
         }
     }
@@ -501,7 +497,7 @@ impl App {
         if gen == self.service_gen {
             self.push_views(&views);
         }
-        if std::mem::take(&mut self.cached_after_snap) {
+        if self.cached_push.snapshot_landed() {
             self.push_cached();
         }
         if std::mem::take(&mut self.snap_queued) {
@@ -761,7 +757,7 @@ fn main() {
         hidden_at: None,
         snap_in_flight: false,
         snap_queued: false,
-        cached_after_snap: false,
+        cached_push: CachedPush::default(),
         debug,
     };
     log(if demo { "started mode=demo" } else { "started mode=normal" });
@@ -815,7 +811,8 @@ fn main() {
                 UserEvent::ServiceReady(gen, svc, status, err) => app.on_service_ready(gen, svc, status, err),
                 UserEvent::Rebuild => app.spawn_build(),
                 UserEvent::Call(func, args) => app.run_js(&js_call(func, &args)),
-                UserEvent::CommandOk(gen) => app.on_command_ok(gen),
+                // A command on a replaced service has nothing to push.
+                UserEvent::CommandOk(gen) => app.on_command_done(gen == app.service_gen),
                 UserEvent::PageStarted => app.page.on_page_started(),
                 UserEvent::PageFinished => {
                     // The page posts get_state itself, which re-sends onInit.
@@ -832,6 +829,7 @@ fn main() {
                 UserEvent::CommandFailed(ac, err) => {
                     let err = serde_json::to_value(&err).unwrap_or(Value::Null);
                     app.run_js(&js_call("onError", &[json!(ac), err]));
+                    app.on_command_done(false);
                 }
                 UserEvent::DebugShow => {
                     let rect = app.tray.as_ref().and_then(TrayIcon::rect);

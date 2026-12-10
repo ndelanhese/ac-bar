@@ -136,3 +136,27 @@ fn a_new_page_forgets_what_the_old_one_was_told() {
     assert!(PageState::show_after_load(true));
     assert!(!PageState::show_after_load(false));
 }
+
+#[test]
+fn cached_push_waits_for_every_command_and_an_in_flight_snapshot() {
+    use ac_bar::popover::CachedPush;
+    // Midea (slow) then Tuya toggled: Tuya's Ok must not push while Midea is still in flight.
+    let mut g = CachedPush::default();
+    g.command_started();
+    g.command_started();
+    assert!(!g.command_finished(true, false), "another command is still in flight");
+    assert!(g.command_finished(true, false), "last one done: push once");
+    assert!(!g.snapshot_landed(), "already pushed");
+    // A failure alone changes nothing to push; after an earlier Ok it still pushes when idle.
+    g.command_started();
+    assert!(!g.command_finished(false, false));
+    g.command_started();
+    g.command_started();
+    assert!(!g.command_finished(true, false));
+    assert!(g.command_finished(false, false), "the Ok is due once the failed one is done");
+    // An in-flight snapshot defers the push until it lands.
+    g.command_started();
+    assert!(!g.command_finished(true, true));
+    assert!(g.snapshot_landed());
+    assert!(!g.snapshot_landed());
+}
