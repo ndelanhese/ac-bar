@@ -40,7 +40,7 @@ Status: alpha. Unit and integration tested; not yet verified against real hardwa
 | `examples/` | Manual smoke tests against real hardware (never run in CI) |
 | `scripts/bundle.sh` | Builds `target/bundle/ac-bar.app` (ad-hoc signed; `TARGETS=...` for a universal binary) |
 | `scripts/make-dmg.sh` | Universal app + drag-to-Applications DMG + `.sha256` in `target/dmg/` |
-| `.github/workflows/release.yml` | Tag `vX.Y.Z` -> DMG, attestation, GitHub Release (no secrets); see `docs/RELEASING.md` |
+| `scripts/make-dmg.sh` | Universal ad-hoc signed DMG + SHA-256, built locally; see `docs/RELEASING.md` |
 | `tools/` | Python generators for test vectors, the tray icon and the app icon (`assets/AppIcon.icns`) |
 | `docs/` | Design spec, plan, UI screenshots |
 
@@ -112,9 +112,8 @@ a workflow lint on `macos-latest`.
   **never** connect to a device (the Midea unit accepts one connection), reads no reply, and its
   result (`asked`) never claims an AC is reachable. Never loop or retry on a timer; `--demo`
   never probes.
-- **Release pipeline.** `release.yml` uses no secrets: the build job has a read-only token and
-  runs all project code; only the publish job (no project code) has `contents`/`id-token`/
-  `attestations` write. Keep secrets out of any step that runs `cargo`.
+- **Releases are local.** Built with `scripts/make-dmg.sh` on the maintainer's Mac and uploaded with
+  `gh release create` (`docs/RELEASING.md`). No release workflow, no secrets in CI.
 
 ## i18n rules
 

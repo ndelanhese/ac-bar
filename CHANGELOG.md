@@ -30,9 +30,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the state from macOS, a link to Login Items & Extensions when approval is needed, and typed errors.
 - App icon, universal (Apple silicon + Intel) app bundle and `scripts/make-dmg.sh` for a
   drag-to-Applications disk image with a SHA-256 file.
-- Release workflow: tag `vX.Y.Z` to publish the ad-hoc signed DMG on GitHub Releases with a
-  build provenance attestation; install, first-open and uninstall steps in the README and
-  `docs/RELEASING.md`.
+- Install, first-open and uninstall steps in the README; local release process in
+  `docs/RELEASING.md` (DMG built on the maintainer's Mac, uploaded to GitHub Releases).
 
 ### Changed
 
