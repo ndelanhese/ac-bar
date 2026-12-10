@@ -1,0 +1,60 @@
+name: Bug report
+description: Something does not work as expected.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report! **Never paste tokens, keys, Access IDs/Secrets or device IDs.**
+        Security problems go to private reporting (see SECURITY.md), not here.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: dropdown
+    id: device
+    attributes:
+      label: Device type
+      multiple: true
+      options:
+        - Midea (LAN)
+        - Tuya IR blaster
+        - Demo mode / not device related
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open the popover
+        2. ...
+  - type: textarea
+    id: diagnose
+    attributes:
+      label: Output of `ac-bar diagnose` (network issues)
+      description: Redact anything you consider private.
+      render: text
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+      placeholder: "15.2"
+    validations:
+      required: true
+  - type: input
+    id: commit
+    attributes:
+      label: ac-bar commit or version
+      placeholder: "git rev-parse --short HEAD"
+  - type: dropdown
+    id: vpn
+    attributes:
+      label: VPN connected?
+      options:
+        - "No"
+        - "Yes"
+        - Both (happens either way)
