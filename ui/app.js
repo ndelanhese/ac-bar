@@ -434,6 +434,7 @@
     onHide: function () {
       debouncer.flush();
       stopTicker();
+      setup.hideSecrets();
     },
     onSetup: function (v) { setup.onSetup(v); },
     onRemotes: function (r) { setup.onRemotes(r); },

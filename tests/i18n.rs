@@ -142,3 +142,23 @@ fn tuya_regions_have_labels() {
         }
     }
 }
+
+#[test]
+fn every_locale_file_matches_en_and_is_registered() {
+    // A new locales/<tag>.json is checked even before it is added to src/i18n.rs.
+    let en = load(EN);
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("locales");
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let tag = path.file_stem().unwrap().to_str().unwrap().to_string();
+        let m = load(&std::fs::read_to_string(&path).unwrap());
+        let a: BTreeSet<_> = en.keys().collect();
+        let b: BTreeSet<_> = m.keys().collect();
+        assert_eq!(a, b, "{tag}: keys differ: {:?}", a.symmetric_difference(&b));
+        for (k, v) in &en {
+            assert_eq!(placeholders(v), placeholders(&m[k]), "{tag}: placeholders differ for {k}");
+            assert!(!m[k].trim().is_empty(), "{tag}: {k} is empty");
+        }
+        assert_eq!(resolve(&tag).tag(), tag, "{tag} is not registered in src/i18n.rs LOCALES");
+    }
+}

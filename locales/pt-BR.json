@@ -125,5 +125,6 @@
   "error.detail.keychain_error": "As Chaves informaram um erro. Tente de novo; a seção de solução de problemas do README pode ajudar.",
   "tray.tooltip": "{count} de {total} ligados",
   "tray.tooltip_one": "{count} de {total} ligado",
-  "tray.quit": "Sair"
+  "tray.quit": "Sair",
+  "plist.local_network": "O ac-bar conversa com seu ar-condicionado Midea na sua rede local."
 }

@@ -249,7 +249,15 @@ impl App {
         let (gen, proxy, demo) = (self.build_gen, self.proxy.clone(), self.demo);
         self.rt.spawn_blocking(move || {
             let (svc, status, err) = if demo {
-                (ac_bar::demo::service(), SecretStatus::default(), None)
+                // Demo: pretend every secret is saved so the setup screen can be exercised
+                // (Load remotes answers with canned remotes; Save answers demo_mode).
+                let all = SecretStatus {
+                    midea_token: true,
+                    midea_key: true,
+                    tuya_access_id: true,
+                    tuya_secret: true,
+                };
+                (ac_bar::demo::service(), all, None)
             } else {
                 build_real_service()
             };

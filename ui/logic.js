@@ -103,7 +103,7 @@
     return 'error';
   }
 
-  const ERROR_CODES = ['unreachable', 'auth', 'remote', 'setup_needed', 'io'];
+  const ERROR_CODES = ['unreachable', 'auth', 'remote', 'setup_needed', 'io', 'invalid'];
   function errorKey(err) {
     return err && ERROR_CODES.indexOf(err.code) >= 0 ? 'error.' + err.code : 'error.unknown';
   }

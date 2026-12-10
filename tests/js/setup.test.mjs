@@ -204,3 +204,7 @@ test('remotesFromConfig and pluralKey', () => {
   assert.equal(L.pluralKey('setup.remotes.found', 'en', 1), 'setup.remotes.found_one');
   assert.equal(L.pluralKey('setup.remotes.found', 'en', 3), 'setup.remotes.found_other');
 });
+
+test('errorKey knows the invalid code', () => {
+  assert.equal(L.errorKey({ code: 'invalid' }), 'error.invalid');
+});

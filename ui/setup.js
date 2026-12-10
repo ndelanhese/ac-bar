@@ -348,7 +348,10 @@
         setStatus(els.status, t('setup.fix_fields'), 'error');
         // First invalid field in reading order, not in validation order.
         const input = els.form.querySelector('.frow.is-invalid input, .frow.is-invalid select');
-        if (input) input.focus();
+        if (input) {
+          input.focus();
+          input.scrollIntoView({ block: 'nearest' });
+        }
         return;
       }
       setBusy('save', true);
@@ -456,6 +459,11 @@
     });
     els.region.addEventListener('change', function () { dirty = true; });
     els.load.addEventListener('click', loadRemotes);
+    // Keep focus (and any blur-triggered error lines) where they are on press: otherwise a
+    // layout shift between mousedown and mouseup moves the button and the click is lost.
+    [els.load, els.save].forEach(function (b) {
+      b.addEventListener('mousedown', function (e) { e.preventDefault(); });
+    });
     els.form.querySelectorAll('.reveal').forEach(wireReveal);
 
     return {
@@ -482,6 +490,7 @@
         renderRooms();
       },
       isBusy: function () { return busy.save || busy.load; },
+      hideSecrets: hideSecrets,
     };
   }
 

@@ -1,0 +1,249 @@
+# ac-bar
+
+A macOS menu bar app, written in Rust, that controls the air conditioners in a home from one
+popover: power, temperature, mode and fan speed, two clicks away from any app.
+
+It drives two kinds of units:
+
+- **Midea** (and Midea-made brands) over the local network, with the Midea V3 LAN protocol.
+  Fully local after a one-time token/key download; the state you see is read from the unit.
+- **Any AC behind a Tuya infrared blaster** (a "universal IR remote" paired in the Smart Life
+  app), through the Tuya cloud API. IR is one-way, so for these the app shows the last
+  command it sent.
+
+The UI follows the system language (English and Brazilian Portuguese today) and the system
+light/dark appearance.
+
+| Light | Dark |
+|---|---|
+| ![Popover, light](docs/ui-screenshots/light-en-expanded.png) | ![Popover, dark](docs/ui-screenshots/dark-en-expanded.png) |
+| ![Setup screen, light](docs/ui-screenshots/setup-remotes-light.png) | ![Setup screen, dark, Portuguese](docs/ui-screenshots/setup-ptbr-dark.png) |
+
+More states (errors, loading, pseudo-locale, empty state) are in
+[`docs/ui-screenshots/`](docs/ui-screenshots/).
+
+## Requirements
+
+- macOS 13 or later (Apple silicon or Intel).
+- Rust (stable, edition 2021) and the Xcode Command Line Tools: `xcode-select --install`,
+  then [rustup](https://rustup.rs).
+- For the Midea unit: Python 3.10+ once, to fetch the token and key with
+  [msmart-ng](https://github.com/mill1000/midea-msmart). The Mac and the AC on the same network.
+- For IR-controlled units: a Tuya/Smart Life IR blaster with the AC remotes already added in
+  the Smart Life app, a free account on the
+  [Tuya Developer Platform](https://platform.tuya.com), and internet access.
+
+## Build and run
+
+```sh
+cargo run --release            # the real app (reads ~/.config/ac-bar/config.toml)
+cargo run -- --demo            # three fake ACs, no hardware, no Keychain, no config file
+cargo test                     # Rust tests (no network, no real Keychain)
+node --test tests/js/*.test.mjs  # UI logic tests (Node 20+)
+```
+
+The app has no Dock icon: look for the snowflake in the menu bar. Click it to open the
+popover; `Esc` or a click elsewhere closes it. The Quit item is on the icon's right-click menu.
+
+Debug helpers: `AC_BAR_DEBUG=1` logs IPC and focus events (message kinds only, never values),
+`AC_BAR_SHOW_ON_START=1` opens the popover at launch, `AC_BAR_EXIT_AFTER_MS=<n>` quits after
+n milliseconds.
+
+## First-run setup
+
+On first launch the popover says there are no air conditioners yet. Click **Set up** (or the
+settings button in the header). The setup screen has three sections: Midea, Tuya infrared
+remotes and Rooms. You can fill only the sections you need. Collect the values below first.
+
+Where things are stored: the Midea token and key and the Tuya Access ID and Access Secret go
+to the macOS Keychain (service `ac-bar`). Everything else (IP address, device ID, region,
+hub and remote IDs, room names) goes to `~/.config/ac-bar/config.toml`, written with `0600`
+permissions. The setup screen never shows a saved secret again: a saved field reads "Saved.
+Leave blank to keep it."
+
+### 1. Midea: IP address, device ID, token and key (msmart-ng)
+
+Midea's V3 protocol needs a 64-byte **token** and a 32-byte **key** that the Midea cloud
+hands out once per device. After that, ac-bar talks to the unit only on your network.
+
+1. **Close the Midea SmartHome (MSmartHome) app on your phone** while you do this and while
+   you test. The unit accepts only one local connection at a time.
+2. Give the AC a fixed IP address (a DHCP reservation in your router), so the address in
+   the config keeps working.
+3. Install msmart-ng in a virtual environment:
+
+   ```sh
+   python3 -m venv ~/msmart && ~/msmart/bin/pip install msmart-ng
+   ```
+
+4. Discover the unit and fetch its token and key:
+
+   ```sh
+   ~/msmart/bin/msmart-ng discover 192.168.1.50     # the AC's IP; omit it to scan the network
+   ```
+
+   For a V3 device the output includes `ip`, `id`, `token` and `key`. If the built-in cloud
+   credentials fail, use your own MSmartHome account:
+
+   ```sh
+   ~/msmart/bin/msmart-ng discover 192.168.1.50 --account you@example.com --password '...'
+   ```
+
+   `--region DE|KR|US` picks the built-in cloud credentials for another region.
+5. Optional check that the values work (this is where the "one connection" rule bites if
+   the phone app is open):
+
+   ```sh
+   ~/msmart/bin/msmart-ng query 192.168.1.50 --auto
+   ```
+
+What each value is, in the setup screen:
+
+| Field | From msmart-ng | Format |
+|---|---|---|
+| IP address | `ip` | IPv4 or IPv6 address |
+| Device ID | `id` | a number, e.g. `151732605164864` |
+| Token | `token` | 128 hexadecimal characters |
+| Key | `key` | 64 hexadecimal characters |
+
+### 2. Tuya: cloud project, data center, hub and remotes
+
+The IR blaster is controlled through Tuya's cloud API. You need a cloud project linked to the
+Smart Life account that owns the blaster.
+
+1. Sign in to the [Tuya Developer Platform](https://platform.tuya.com) (free account).
+2. **Cloud > Development > Create Cloud Project.** Development method: *Smart Home*. Pick
+   the **data center of your Smart Life account**. The data center must match the account's
+   region, or the API will not see your devices. Tuya's documentation lists which country
+   maps to which data center. The ones the setup screen offers, with their API endpoints
+   (from Tuya's [request structure docs](https://developer.tuya.com/en/docs/iot/api-request?id=Ka4a8uuo1j4t4)):
+
+   | Data center | Endpoint |
+   |---|---|
+   | Western America | `https://openapi.tuyaus.com` (default) |
+   | Eastern America | `https://openapi-ueaz.tuyaus.com` |
+   | Central Europe | `https://openapi.tuyaeu.com` |
+   | Western Europe | `https://openapi-weaz.tuyaeu.com` |
+   | China | `https://openapi.tuyacn.com` |
+   | India | `https://openapi.tuyain.com` |
+   | Singapore | `https://openapi-sg.iotbing.com` |
+
+3. **API services.** When creating the project (or later under *Service API*), make sure the
+   project is authorized for **IoT Core**, **Authorization Token Management** and
+   **IR Control Hub Open Service** (the infrared API the app uses).
+4. **Link your Smart Life account.** In the project, open *Devices > Link App Account > Add
+   App Account*. A QR code appears. In the Smart Life app, tap the scan icon (top right of
+   *Me* / *Home*) and scan it. Your devices then show up in the project's device list.
+5. **Access ID and Access Secret.** On the project's *Overview* tab, under *Authorization
+   Key*: these are the two Tuya credentials the setup screen asks for.
+6. **Hub device ID.** In *Devices > All Devices*, find the IR blaster (often named
+   "IR remote" or "Smart IR") and copy its *Device ID*. With two blasters, enter both IDs
+   separated by commas.
+7. **Virtual remotes.** Each AC remote you added under the blaster in Smart Life is a
+   "virtual remote" with its own ID. You do not need to copy these: in the setup screen,
+   **Load remotes** lists them by name, and you tick the ones that are air conditioners.
+
+### 3. Run the setup screen
+
+1. Start the app (`cargo run --release`, or the bundle below) and click **Set up**.
+2. **Midea:** IP address, device ID, token and key. Fields are checked when you leave them
+   (e.g. "The token must be exactly 128 characters").
+3. **Tuya infrared remotes:** choose the region (data center), paste the Access ID and
+   Access Secret, enter the hub device ID(s) and click **Load remotes**. Tick each AC remote.
+   An authentication error here usually means wrong credentials or a data center that does
+   not match the account.
+4. **Rooms:** give each AC the name you want in the menu ("Living room", "Bedroom").
+5. **Save.** macOS asks whether ac-bar may use the Keychain: click **Always Allow**. The app
+   reloads and the popover shows your ACs.
+
+You can come back to the setup screen at any time with the settings button. Secrets left
+blank keep their saved value.
+
+The resulting `config.toml` looks like this (no secrets in it):
+
+```toml
+[tuya]
+base_url = "https://openapi.tuyaus.com"
+
+[[ac]]
+id = "midea"
+name = "Living room"
+kind = "midea"
+host = "192.168.1.50"
+device_id = 151732605164864
+
+[[ac]]
+id = "ir_remote1"
+name = "Bedroom"
+kind = "tuya_ir"
+hub_id = "eb1a2b3c4d5e6f7a8b9c"
+remote_id = "remote1"
+```
+
+`[tuya] base_url` is optional and defaults to the Western America endpoint.
+
+## Limitations
+
+- **IR has no state readback.** An infrared remote only sends; the AC never reports back.
+  For Tuya-controlled units the popover shows the last command ac-bar sent ("Command sent
+  3 min ago"). If someone uses the physical remote, the app does not know.
+- **Midea allows one local connection at a time.** ac-bar connects, sends, and disconnects
+  right away, but if the phone app holds the connection at that moment, the unit shows
+  "No response". Close the phone app and try again.
+- **Tuya needs the internet.** IR control goes through Tuya's cloud (free quota, enough for
+  home use).
+- Temperatures are whole degrees Celsius, 16 to 30.
+
+## Adding a language
+
+1. Copy `locales/en.json` to `locales/<tag>.json` (for example `locales/de.json`) and
+   translate every value. Keep the keys and the `{placeholders}` as they are.
+2. Register the file in `src/i18n.rs` (the list of embedded locales).
+3. Run `cargo test`: it fails if a key is missing, a placeholder differs, or a value is empty.
+
+The app picks the locale from the macOS language order (full tag first, then the language
+prefix, then English).
+
+## App bundle
+
+```sh
+scripts/bundle.sh
+open target/bundle/ac-bar.app
+```
+
+This builds a release binary and writes `target/bundle/ac-bar.app`: `LSUIElement` (menu bar
+only, no Dock icon), version from `Cargo.toml`, a Local Network usage description in English
+and Portuguese, and an **ad-hoc** code signature (`codesign -s -`). Copy it to
+`/Applications` if you like. To start it at login, add it in *System Settings > General >
+Login Items*.
+
+**Keychain caveat:** an ad-hoc signature changes with every build. After a rebuild macOS may
+ask again whether ac-bar can use its Keychain items. Click **Always Allow**. (If you click
+Deny, the popover shows "Setup needed" and the setup screen explains how to fix it; the app
+asks only once per launch.)
+
+## Troubleshooting
+
+| Symptom | Likely cause | What to do |
+|---|---|---|
+| A Keychain prompt appears after every rebuild | Ad-hoc signature changed | Click **Always Allow**. Expected for local builds. |
+| "Setup needed" on every AC, or a Keychain message in the setup screen | Keychain access was denied, or the login keychain is locked | Open the setup screen and save again, then click **Always Allow**. If no prompt shows, open *Keychain Access*, search for `ac-bar`, delete the items, and save again. |
+| Midea shows "No response" | The phone app holds the only connection; wrong IP; the unit is off the network | Close the Midea app, check the IP (DHCP reservation), run `msmart-ng query <ip> --auto`. |
+| Midea shows "No response" only from the `.app` | macOS Local Network privacy | *System Settings > Privacy & Security > Local Network*: enable ac-bar. |
+| Midea "Setup needed" after saving | Token or key from another device or truncated | Re-run `msmart-ng discover <ip>` and paste the token (128 chars) and key (64 chars) again. |
+| Tuya "credentials were rejected" | Wrong Access ID/Secret, or the project lost API authorization | Copy both again from the project's Overview; check the API services in step 2.3. |
+| Load remotes returns nothing or an error, and the credentials are right | **Region mismatch**: the project data center or the region chosen in setup differs from the Smart Life account's | Choose the account's data center in the setup screen; in the Tuya project, link the app account in that same data center. |
+| Load remotes finds no remotes | The AC remotes were not added under the blaster in Smart Life, or the hub ID is wrong | Add the remotes in Smart Life first; copy the blaster's Device ID again. |
+| Tuya commands fail but the app was working | Internet down, or the Tuya trial/API subscription expired | Check the connection; renew the free IoT Core trial in the Tuya console. |
+| "The settings file could not be read" | `config.toml` was edited by hand and is invalid | Fix it, or save from the setup screen (it replaces the file). |
+
+## Corporate VPN
+
+TODO (Task 10): behavior and setup with a corporate VPN connected.
+
+## Project layout
+
+`src/` Rust (`main.rs` app, `service.rs` orchestration, `drivers/` Midea LAN and Tuya IR,
+`setup.rs` guided setup, `config.rs`, `secrets.rs`, `i18n.rs`); `ui/` the popover (plain
+HTML/CSS/JS, embedded in the binary, see `ui/README.md`); `locales/` translations shared by
+Rust and the UI; `docs/` design spec, plan and screenshots.
