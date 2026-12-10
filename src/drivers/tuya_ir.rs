@@ -259,8 +259,13 @@ impl Client {
             let code = env.code.unwrap_or(0);
             let detail = format!("{code}: {}", env.msg.unwrap_or_default());
             match code {
-                CODE_TOKEN_INVALID | CODE_TOKEN_EXPIRED if attempt == 0 => {
-                    *self.token.lock().await = None
+                // 1004 is what a skewed `t` produces: retry once too (`raw` regenerates `t` and the sign).
+                CODE_TOKEN_INVALID | CODE_TOKEN_EXPIRED | CODE_SIGN_INVALID if attempt == 0 => {
+                    // Compare-and-clear: only drop the token that just failed, never a fresher one.
+                    let mut g = self.token.lock().await;
+                    if g.as_ref().is_some_and(|t| t.value == tok) {
+                        *g = None;
+                    }
                 }
                 CODE_TOKEN_INVALID | CODE_TOKEN_EXPIRED | CODE_SIGN_INVALID => {
                     return Err(err(ErrorCode::Auth, detail))

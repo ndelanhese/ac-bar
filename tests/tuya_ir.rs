@@ -3,7 +3,7 @@ use ac_bar::model::{AcState, Command, ErrorCode, FanSpeed, Mode, Source};
 use ac_bar::store::StateStore;
 use serde_json::json;
 use std::sync::Arc;
-use wiremock::matchers::{body_json, method, path};
+use wiremock::matchers::{body_json, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const CMD_PATH: &str = "/v1.0/infrareds/hub1/air-conditioners/rem1/scenes/command";
@@ -186,4 +186,142 @@ async fn send_persists_state_after_ok() {
     let reloaded = StateStore::load(&dir.path().join("state.json")).unwrap();
     assert_eq!(reloaded.get("rem1").unwrap(), st);
     assert_eq!(store.get("rem1").unwrap(), st);
+}
+
+fn token_n(tok: &str) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({
+        "success": true, "t": 1,
+        "result": {"access_token": tok, "expire_time": 7200, "refresh_token": "r", "uid": "u"}
+    }))
+}
+
+fn sign_invalid() -> ResponseTemplate {
+    ResponseTemplate::new(200)
+        .set_body_json(json!({"success": false, "code": 1004, "msg": "sign invalid", "t": 1}))
+}
+
+#[tokio::test]
+async fn retry_uses_new_token_and_requests_are_signed() {
+    let server = MockServer::start().await;
+    // first token fetch -> tok1, refresh -> tok2
+    Mock::given(method("GET"))
+        .and(path("/v1.0/token"))
+        .respond_with(token_n("tok1"))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1.0/token"))
+        .respond_with(token_n("tok2"))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(CMD_PATH))
+        .and(header("access_token", "tok1"))
+        .respond_with(token_invalid())
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(CMD_PATH))
+        .and(header("access_token", "tok2"))
+        .respond_with(api_ok())
+        .expect(1)
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _) = driver(&server.uri(), &dir);
+    d.send(Command::SetPower(true)).await.unwrap();
+
+    let reqs = server.received_requests().await.unwrap();
+    assert_eq!(reqs.len(), 4);
+    let mut signs = Vec::new();
+    for r in &reqs {
+        let h = |k: &str| r.headers.get(k).map(|v| v.to_str().unwrap().to_string());
+        assert_eq!(h("client_id").as_deref(), Some("id"));
+        assert_eq!(h("sign_method").as_deref(), Some("HMAC-SHA256"));
+        assert!(h("t").unwrap().len() == 13 && h("t").unwrap().chars().all(|c| c.is_ascii_digit()));
+        let sig = h("sign").unwrap();
+        assert_eq!(sig.len(), 64);
+        assert_eq!(sig, sig.to_uppercase());
+        signs.push(sig);
+        if r.url.path() == "/v1.0/token" {
+            assert!(h("access_token").is_none());
+        } else {
+            assert!(h("access_token").is_some());
+        }
+    }
+    // retried command carries a new sign (new token is part of the signed message)
+    assert_ne!(signs[1], signs[3]);
+}
+
+#[tokio::test]
+async fn sign_invalid_is_retried_once_then_auth() {
+    let server = MockServer::start().await;
+    mount_token(&server).await;
+    Mock::given(method("POST"))
+        .and(path(CMD_PATH))
+        .respond_with(sign_invalid())
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(CMD_PATH))
+        .respond_with(api_ok())
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _) = driver(&server.uri(), &dir);
+    d.send(Command::SetPower(true)).await.unwrap();
+    assert_eq!(count(&server, CMD_PATH).await, 2);
+
+    let server = MockServer::start().await;
+    mount_token(&server).await;
+    Mock::given(method("POST"))
+        .and(path(CMD_PATH))
+        .respond_with(sign_invalid())
+        .mount(&server)
+        .await;
+    let (d, _) = driver(&server.uri(), &dir);
+    assert_eq!(
+        d.send(Command::SetPower(true)).await.unwrap_err().code,
+        ErrorCode::Auth
+    );
+    assert_eq!(count(&server, CMD_PATH).await, 2);
+}
+
+#[tokio::test]
+async fn concurrent_expired_token_refreshes_once() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1.0/token"))
+        .respond_with(token_n("tok1"))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1.0/token"))
+        .respond_with(token_n("tok2"))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(CMD_PATH))
+        .and(header("access_token", "tok1"))
+        .respond_with(token_invalid())
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(CMD_PATH))
+        .and(header("access_token", "tok2"))
+        .respond_with(api_ok())
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _) = driver(&server.uri(), &dir);
+    let (a, b) = tokio::join!(
+        d.send(Command::SetPower(true)),
+        d.send(Command::SetTemp(20))
+    );
+    a.unwrap();
+    b.unwrap();
+    assert_eq!(count(&server, "/v1.0/token").await, 2); // initial + exactly one refresh
 }
