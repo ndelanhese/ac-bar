@@ -81,12 +81,24 @@ pub enum ConfigError {
     EmptyId,
     #[error("config_no_home")]
     NoHome,
+    #[error("config_invalid_tuya_id")]
+    InvalidTuyaId,
+    #[error("config_insecure_base_url")]
+    InsecureBaseUrl,
 }
 
 impl ConfigError {
     pub fn is_not_found(&self) -> bool {
         matches!(self, ConfigError::Io { source, .. } if source.kind() == std::io::ErrorKind::NotFound)
     }
+}
+
+/// Tuya ids go into URL paths: 1 to 64 ASCII alphanumerics, `_` or `-` (setup uses it too).
+pub fn is_valid_tuya_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 impl Config {
@@ -104,7 +116,12 @@ impl Config {
         Ok(cfg)
     }
 
+    /// Also checks what a hand edit could break: Tuya ids and an `https://` data center.
     pub fn validate(&self) -> Result<(), ConfigError> {
+        let url = &self.tuya.base_url;
+        if !url.starts_with("https://") || url.len() <= "https://".len() {
+            return Err(ConfigError::InsecureBaseUrl);
+        }
         let mut seen = HashSet::new();
         for ac in &self.acs {
             if ac.id.trim().is_empty() {
@@ -112,6 +129,11 @@ impl Config {
             }
             if !seen.insert(ac.id.as_str()) {
                 return Err(ConfigError::DuplicateId(ac.id.clone()));
+            }
+            if let Kind::TuyaIr { hub_id, remote_id } = &ac.kind {
+                if !is_valid_tuya_id(hub_id) || !is_valid_tuya_id(remote_id) {
+                    return Err(ConfigError::InvalidTuyaId);
+                }
             }
         }
         Ok(())

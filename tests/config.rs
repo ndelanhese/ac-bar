@@ -150,3 +150,31 @@ fn config_roundtrip_save_load() {
     let names: Vec<_> = std::fs::read_dir(p.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(names, vec![std::ffi::OsString::from("config.toml")]);
 }
+
+#[test]
+fn hand_edited_bad_tuya_ids_are_rejected_without_panic() {
+    // Tuya ids go into URL paths: same rule as the setup screen ([A-Za-z0-9_-]{1,64}).
+    let dir = tempfile::tempdir().unwrap();
+    for (hub, remote) in [("hub/../x", "r1"), ("hub1", "r 1"), ("", "r1"), ("hub1", &"r".repeat(65)[..])] {
+        let body = format!(
+            "[[ac]]\nid = \"a\"\nname = \"A\"\nkind = \"tuya_ir\"\nhub_id = \"{hub}\"\nremote_id = \"{remote}\"\n"
+        );
+        let e = Config::load(&write(&dir, &body)).unwrap_err();
+        assert!(matches!(e, ConfigError::InvalidTuyaId), "{hub:?}/{remote:?}: {e:?}");
+        assert_eq!(e.to_string(), "config_invalid_tuya_id");
+    }
+    let ok = "[[ac]]\nid = \"a\"\nname = \"A\"\nkind = \"tuya_ir\"\nhub_id = \"Hub_1-x\"\nremote_id = \"r1\"\n";
+    assert!(Config::load(&write(&dir, ok)).is_ok());
+}
+
+#[test]
+fn tuya_base_url_must_be_https() {
+    let dir = tempfile::tempdir().unwrap();
+    for url in ["http://openapi.tuyaus.com", "openapi.tuyaus.com", "ftp://x", ""] {
+        let body = format!("[tuya]\nbase_url = \"{url}\"\n");
+        let e = Config::load(&write(&dir, &body)).unwrap_err();
+        assert!(matches!(e, ConfigError::InsecureBaseUrl), "{url:?}: {e:?}");
+        assert_eq!(e.to_string(), "config_insecure_base_url");
+    }
+    assert!(Config::load(&write(&dir, "[tuya]\nbase_url = \"https://openapi.tuyaeu.com\"\n")).is_ok());
+}

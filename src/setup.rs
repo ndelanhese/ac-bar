@@ -5,7 +5,7 @@
 //!
 //! Every function here may touch the Keychain (and so block on an access prompt): call them
 //! off the main thread.
-use crate::config::{AcConfig, Config, Kind, TuyaSettings, TUYA_REGIONS};
+use crate::config::{is_valid_tuya_id, AcConfig, Config, Kind, TuyaSettings, TUYA_REGIONS};
 use crate::drivers::tuya_ir::{self, TuyaCreds};
 use crate::model::{ErrorCode, ErrorInfo};
 use crate::secrets::{self, HexIssue};
@@ -47,7 +47,6 @@ pub const DETAIL_TOKENS: &[&str] = &[
 ];
 
 pub const MAX_NAME_CHARS: usize = 64;
-const MAX_ID_LEN: usize = 64;
 const MAX_CRED_LEN: usize = 256;
 /// Midea V3 token and key sizes in bytes (stored as hex: 128 and 64 characters).
 pub const TOKEN_BYTES: usize = 64;
@@ -219,12 +218,9 @@ fn check_base_url(url: &str, current: Option<&str>) -> Result<String, ErrorInfo>
 /// Tuya ids go into URL paths: plain ASCII alphanumerics, `_` and `-` only.
 fn check_id(id: &str, token: &str) -> Result<String, ErrorInfo> {
     let id = id.trim();
-    let ok = !id.is_empty()
-        && id.len() <= MAX_ID_LEN
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-    ok.then(|| id.to_string()).ok_or_else(|| invalid(token))
+    is_valid_tuya_id(id)
+        .then(|| id.to_string())
+        .ok_or_else(|| invalid(token))
 }
 
 fn check_name(name: &str) -> Result<String, ErrorInfo> {
