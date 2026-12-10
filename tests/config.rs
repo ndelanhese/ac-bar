@@ -39,11 +39,17 @@ fn parses_midea_and_two_tuya() {
     assert_eq!(cfg.acs[0].name, "Living room");
     assert_eq!(
         cfg.acs[0].kind,
-        Kind::Midea { host: "192.168.1.50".into(), device_id: 151732605164864 }
+        Kind::Midea {
+            host: "192.168.1.50".into(),
+            device_id: 151732605164864
+        }
     );
     assert_eq!(
         cfg.acs[1].kind,
-        Kind::TuyaIr { hub_id: "hub1".into(), remote_id: "remote1".into() }
+        Kind::TuyaIr {
+            hub_id: "hub1".into(),
+            remote_id: "remote1".into()
+        }
     );
     assert!(matches!(cfg.acs[2].kind, Kind::TuyaIr { .. }));
 }
