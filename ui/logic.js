@@ -194,11 +194,13 @@
   // ctx.secrets: { midea_token: 'set' | 'unset' | 'unknown', ... }. A blank secret is an
   // error only when the host read the Keychain and it is really not there ('unset'); for
   // 'set' or 'unknown' (Keychain denied / not read yet, or no status) blank means "keep what
-  // is stored" and the host decides on Save.
+  // is stored" and the host decides on Save. ctx.cloud: token and key fetched from the Midea
+  // cloud wait in the host, so a blank Midea token/key is fine too.
   function validateField(field, raw, ctx) {
     const v = String(raw == null ? '' : raw).trim();
     const states = (ctx && ctx.secrets) || {};
     const secret = function (key, field, check) {
+      if (!v && ctx && ctx.cloud && (key === 'midea_token' || key === 'midea_key')) return null;
       if (!v) return states[key] === 'unset' ? field + '_missing' : null;
       return check();
     };
@@ -240,7 +242,7 @@
 
   // { field: token } for every invalid field. Sections left empty are not validated.
   function validateForm(form, secretStates) {
-    const ctx = { secrets: secretStates || {} };
+    const ctx = { secrets: secretStates || {}, cloud: !!form.midea.cloud };
     const errs = {};
     const check = function (field, value) {
       const e = validateField(field, value, ctx);
@@ -267,6 +269,8 @@
       req.midea = { name: trim(form.midea.name), host: trim(form.midea.host), device_id: trim(form.midea.device_id) };
       put('midea_token', form.midea.token);
       put('midea_key', form.midea.key);
+      // Keys from "Get token and key" stay in the host; typed values win over them.
+      if (form.midea.cloud && !trim(form.midea.token) && !trim(form.midea.key)) req.midea_cloud_keys = true;
     }
     const picked = selectedRemotes(form);
     req.tuya = picked.map(function (r) { return { name: trim(r.name), hub_id: r.hub_id, remote_id: r.id }; });
@@ -286,6 +290,8 @@
     access_secret_missing: 'tuya.access_secret', access_secret_invalid: 'tuya.access_secret',
     hub_id_invalid: 'tuya.hub_ids',
     region_invalid: 'tuya.region',
+    midea_cloud_account_missing: 'midea.cloud_account', midea_cloud_unknown_account: 'midea.cloud_account',
+    midea_cloud_password_missing: 'midea.cloud_password', midea_cloud_wrong_password: 'midea.cloud_password',
   };
 
   function fieldForDetail(token) {
@@ -388,6 +394,67 @@
     return msg;
   }
 
+  // ---------- Get token and key (Midea SmartHome cloud) ----------
+
+  // idle -> busy -> ready | failed. The keys never reach the UI: `ready` only means the host
+  // holds them for Save. Same request-id discipline as the scans; `reset` forgets them (unit
+  // changed, saved, setup reopened, token typed by hand) and drops a reply still on its way.
+  function cloudInit() {
+    return { phase: 'idle', req: null, err: null, lan: false };
+  }
+
+  function cloudReduce(s, ev) {
+    switch (ev.type) {
+      case 'start':
+        return s.phase === 'busy' ? s : { phase: 'busy', req: ev.id, err: null, lan: false };
+      case 'result': {
+        const r = ev.result || {};
+        if (s.phase !== 'busy' || r.id !== s.req) return s;
+        if (r.ok === true) return { phase: 'ready', req: null, err: null, lan: false };
+        return { phase: 'failed', req: null, err: r.err || {}, lan: r.lan === true };
+      }
+      case 'timeout':
+        return s.phase === 'busy' ? { phase: 'failed', req: null, err: { code: 'unreachable' }, lan: false } : s;
+      case 'reset':
+        return s.phase === 'idle' ? s : cloudInit();
+      default:
+        return s;
+    }
+  }
+
+  function cloudReady(s) {
+    return s.phase === 'ready';
+  }
+
+  function cloudRequest(form, account, password, id) {
+    return {
+      type: 'midea_cloud_fetch', id: id,
+      host: String(form.midea.host || '').trim(), device_id: String(form.midea.device_id || '').trim(),
+      account: String(account || '').trim(), password: String(password || ''),
+    };
+  }
+
+  // { unit: 'need_unit' } when the AC is not known yet, else { field: token } per missing input.
+  function cloudCheck(form, account, password) {
+    const ctx = { secrets: {} };
+    if (validateField('midea.host', form.midea.host, ctx) || validateField('midea.device_id', form.midea.device_id, ctx)) {
+      return { unit: 'need_unit' };
+    }
+    const errs = {};
+    if (!String(account || '').trim()) errs['midea.cloud_account'] = 'midea_cloud_account_missing';
+    if (!String(password || '')) errs['midea.cloud_password'] = 'midea_cloud_password_missing';
+    return errs;
+  }
+
+  // Locale keys to try in order (first one the dictionary has wins) and the hint, if any.
+  // `lan`: it failed while checking the keys with the AC, so LAN copy and LAN hints apply.
+  function cloudMessage(err, lan) {
+    const e = err || {};
+    const detail = 'error.detail.' + e.detail;
+    if (lan) return { keys: [detail, 'setup.cloud.error.lan'], hint: hintKey(e, 'midea') };
+    return { keys: [detail, 'setup.cloud.error.' + e.code, 'setup.cloud.error.generic'], hint: hintKey(e, 'tuya_ir') };
+  }
+
   // ---------- Onboarding (welcome -> start at login -> local network -> setup hand-off) ----------
 
   const ONBOARDING_STEPS = ['welcome', 'login', 'network', 'setup'];
@@ -476,6 +543,12 @@
     hubsRequest: hubsRequest,
     discoverRequest: discoverRequest,
     scanOnReopen: scanOnReopen,
+    cloudInit: cloudInit,
+    cloudReduce: cloudReduce,
+    cloudReady: cloudReady,
+    cloudRequest: cloudRequest,
+    cloudCheck: cloudCheck,
+    cloudMessage: cloudMessage,
     onboardingInit: onboardingInit,
     onboardingReduce: onboardingReduce,
     onboardingProgress: onboardingProgress,
