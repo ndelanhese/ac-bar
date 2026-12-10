@@ -1,7 +1,7 @@
 //! JS <-> Rust bridge: parsing of messages posted by the UI and safe building of the
 //! `window.acbar.*` calls evaluated in the webview.
 use crate::model::{Command, ErrorCode, ErrorInfo};
-use crate::setup::{RemotesRequest, SaveRequest};
+use crate::setup::{HubsRequest, RemotesRequest, SaveRequest};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -44,6 +44,12 @@ pub enum IpcMsg {
     OnboardingComplete,
     /// Reply `onProbe({ok: "reachable"|"asked"} | {err})`.
     LocalNetworkProbe,
+    /// Setup "Find my air conditioner": reply `onDiscovered({ok: [unit]} | {err})`. One scan at a
+    /// time; a second request while one runs is ignored.
+    DiscoverMidea(NoPayload),
+    /// Setup "Find my hubs": reply `onHubs({ok: [hub]} | {err})`. Carries the typed Tuya
+    /// credentials once (blank: use the Keychain); they are never sent back.
+    TuyaListHubs(HubsRequest),
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -51,6 +57,12 @@ pub enum IpcMsg {
 pub struct LoginItemSet {
     pub enabled: bool,
 }
+
+/// A message that carries nothing: any field besides `type` is rejected (a unit variant would
+/// silently accept them).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoPayload {}
 
 impl IpcMsg {
     /// Kind only, for logs: never the payload (setup messages carry secrets).
@@ -70,6 +82,8 @@ impl IpcMsg {
             IpcMsg::OnboardingGet => "onboarding_get",
             IpcMsg::OnboardingComplete => "onboarding_complete",
             IpcMsg::LocalNetworkProbe => "local_network_probe",
+            IpcMsg::DiscoverMidea(_) => "discover_midea",
+            IpcMsg::TuyaListHubs(_) => "tuya_list_hubs",
         }
     }
 }

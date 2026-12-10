@@ -268,3 +268,42 @@ fn onboarding_ipc_messages_validated() {
         assert_eq!(err.detail.as_deref(), Some("ipc_too_large"), "{msg}");
     }
 }
+
+#[test]
+fn discovery_messages_are_strictly_parsed() {
+    use ac_bar::setup::HubsRequest;
+    assert!(matches!(
+        ipc::parse(r#"{"type":"discover_midea"}"#).unwrap(),
+        IpcMsg::DiscoverMidea(_)
+    ));
+    // No payload, so nothing else is accepted.
+    assert!(ipc::parse(r#"{"type":"discover_midea","target":"10.0.0.1"}"#).is_err());
+    let m = ipc::parse(
+        r#"{"type":"tuya_list_hubs","base_url":"https://openapi.tuyaus.com","access_id":"a","access_secret":"b"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        m,
+        IpcMsg::TuyaListHubs(HubsRequest {
+            base_url: "https://openapi.tuyaus.com".into(),
+            access_id: Some("a".into()),
+            access_secret: Some("b".into()),
+        })
+    );
+    assert_eq!(m.kind(), "tuya_list_hubs");
+    assert!(
+        !format!("{m:?}").contains("\"b\""),
+        "secrets redacted in Debug"
+    );
+    // Credentials are optional (Keychain), the region is not; unknown fields are rejected.
+    assert!(ipc::parse(r#"{"type":"tuya_list_hubs","base_url":"u"}"#).is_ok());
+    assert!(ipc::parse(r#"{"type":"tuya_list_hubs"}"#).is_err());
+    assert!(ipc::parse(r#"{"type":"tuya_list_hubs","base_url":"u","hub_ids":[]}"#).is_err());
+    // Not a setup form: the normal 4 KB cap applies.
+    let big = format!(
+        r#"{{"type":"tuya_list_hubs","base_url":"u","access_id":"{}"}}"#,
+        "a".repeat(MAX_MESSAGE_LEN)
+    );
+    assert!(big.len() < MAX_SETUP_MESSAGE_LEN);
+    assert!(ipc::parse(&big).is_err());
+}

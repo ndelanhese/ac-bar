@@ -23,6 +23,9 @@ pub const PORTS: [u16; 2] = [6445, 20086];
 pub const WINDOW: Duration = Duration::from_secs(3);
 /// Replies read per scan at most (a hostile flood cannot keep the loop busy).
 pub const MAX_DATAGRAMS: usize = 256;
+/// Detail tokens discovery emits besides the `net` hint tokens; each has an
+/// `error.detail.<token>` locale key.
+pub const DETAIL_TOKENS: &[&str] = &["no_local_network"];
 /// Units kept per scan at most.
 pub const MAX_DEVICES: usize = 32;
 /// Larger datagrams are dropped unread (a real reply is about 200 bytes).
