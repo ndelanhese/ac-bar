@@ -33,6 +33,14 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Install, first-open and uninstall steps in the README; local release process in
   `docs/RELEASING.md` (DMG built on the maintainer's Mac, uploaded to GitHub Releases).
 
+- Setup: **Find my air conditioner** finds Midea units on the local network (msmart-ng's UDP
+  discovery, about 3 s, no connection to the unit) and fills in their IP address and device ID;
+  several units, "already set up" marker, actionable empty state, manual entry kept.
+- Setup: **Find my hubs** lists the Tuya IR hubs of the cloud project (IoT Core *Query Devices
+  in Project*) so the hub ID no longer has to be copied; clear errors when the API is not
+  subscribed or access is denied.
+- `cargo run --example discover`: the same Midea scan from a terminal (redacted output).
+
 ### Changed
 
 - `state.json` is now written with `0600` permissions, like `config.toml` and `prefs.json`.

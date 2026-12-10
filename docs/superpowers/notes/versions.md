@@ -160,3 +160,54 @@ Sources: crate sources in `~/.cargo/registry` for the locked versions (reqwest 0
   `artifact-metadata: write` for an artifact storage record, not requested here).
 - **hdiutil** on macOS 27 prints a deprecation warning for `create`/`attach`/`detach` (use
   `diskutil image ...`); still functional. GitHub `macos-latest` images are older.
+
+## Discovery: Midea LAN scan and Tuya hub listing (researched 2026-12-10)
+
+**Midea UDP discovery** (oracle: msmart-ng 2026.11.1 in `tools/.venv`, `msmart/discover.py`,
+`msmart/const.py`, `msmart/lan.py`; upstream test shapes in
+[`msmart/tests/test_discover.py`](https://github.com/mill1000/midea-msmart/blob/main/msmart/tests/test_discover.py)).
+
+- Request: the fixed 72-byte `DISCOVERY_MSG` (a V2 `5A5A` packet), sent `discovery_packets` (3)
+  times to UDP **6445** and **20086**, to 255.255.255.255 with `SO_BROADCAST` (or to one host).
+- Version: XML parses -> V1 (needs a TCP device-info query: ac-bar ignores V1); `5A5A` -> V2;
+  `8370` -> V3. V3 replies are a V2 packet wrapped in an 8-byte header and a **16-byte** trailer
+  (msmart strips `[8:-16]`, not the 32-byte tag of session packets).
+- V2 part: device id = 6 bytes little-endian at `[20:26]`; encrypted body = `[40:-16]`,
+  AES-128-ECB + PKCS7 under md5(`SIGN_KEY`) (`Security.decrypt_aes`). The MD5 signature and the
+  length field are **not** checked by msmart for discovery, so ac-bar does not check them either.
+- Body: IP reversed `[0:4]` (msmart logs a mismatch and uses the sender address), port u16le
+  `[4:6]`, serial `[8:40]`, name length `[40]`, name (`net_ac_XXXX`, the unit's AP SSID; the
+  device type is the hex after the first `_`, `0xAC` = air conditioner).
+- **`msmart-ng discover` (CLI) is not broadcast-only**: it runs `Discover.discover` with the default
+  `auto_connect=True`, which logs in to the Midea cloud, fetches the token/key and opens a TCP
+  session to each unit. For a side-effect-free comparison use
+  `Discover.discover(auto_connect=False)` from Python.
+- macOS: `IP_BOUND_IF` (socket2 `bind_device_by_index_v4`) pins each socket to a physical
+  interface; Apple TN3179 lists broadcast/multicast sends as local network operations, so the
+  first scan can show the Local Network alert; a denied permission surfaces as a send error
+  (`EHOSTUNREACH`/`EPERM`), mapped to the existing `no_route` LAN hint.
+
+**Tuya hub listing** (Context7 `/websites/developer_tuya_en` and the pages below).
+
+- Chosen: `GET /v2.0/cloud/thing/device`, "Query Devices in Project", **IoT Core** service
+  ([doc](https://developer.tuya.com/en/docs/cloud/734e8088a6?id=Kcspwthd1f5tb)). Query
+  `product_ids` (<= 5), `categories` (<= 5, comma-separated), `last_id` (cursor: last device id
+  of the previous page, omitted on the first), `page_size` (**required, max 20**). `result` is a
+  bare array of `{id, name, customName, category, isOnline, productName, localKey, ip, ...}`.
+  End of list is undocumented: ac-bar stops on a short page, a repeated cursor or 10 pages.
+- Alternatives: `GET /v1.3/iot-03/devices` (filters `category`, cursor `last_row_key`,
+  `{list, has_more, total}`; [doc](https://developer.tuya.com/en/docs/cloud/dc413408fe?id=Kc09y2ons2i3b))
+  and `GET /v1.0/iot-01/associated-users/devices` (linked app users; part of the separate Smart
+  Home Basic Service, [doc](https://developer.tuya.com/en/docs/cloud/smart-home-basic-service?id=Kconis1yii4be)).
+  Both kept as fallbacks if the v2.0 call turns out not to cover linked Smart Life devices.
+- IR hub category: **`wnykq`** is not in Tuya's
+  [standard category list](https://developer.tuya.com/en/docs/iot/standarddescription?id=K9i5ql6waswzq)
+  (which only has `ykq`, a handheld remote). Home Assistant's tuya integration
+  (`homeassistant/components/tuya/const.py`) lists `WNYKQ = "wnykq"` as "Smart WiFi IR Remote
+  (undocumented)", and user device dumps show IR blasters as `wnykq` (e.g.
+  [home-assistant/core#116023](https://github.com/home-assistant/core/issues/116023)). Virtual
+  remotes under a hub (e.g. `infrared_ac`) are excluded. **Pending real verification.**
+- Errors ([error codes](https://developer.tuya.com/en/docs/iot/error-code?id=K989ruxx88swc)):
+  `28841101` API is not subscribed, `28841105` project is not authorized to use this API ->
+  `tuya_service_not_subscribed`; `1106` permission deny -> `tuya_permission_denied`. Both are
+  `Remote` (credentials are fine) and apply to every Tuya call, Load remotes included.

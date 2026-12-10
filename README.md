@@ -147,8 +147,18 @@ Leave blank to keep it."
 
 ### 1. Midea: IP address, device ID, token and key (msmart-ng)
 
-Midea's V3 protocol needs a 64-byte **token** and a 32-byte **key** that the Midea cloud
-hands out once per device. After that, ac-bar talks to the unit only on your network.
+You do not need to look up the **IP address** and **device ID**: on the setup screen,
+**Find my air conditioner** asks the network which Midea units are there (one UDP broadcast,
+about 3 seconds, the same discovery message msmart-ng uses; no connection to the unit and no
+secret involved) and lists what answered. Pick yours and both fields are filled in. If nothing
+answers: the Mac and the AC must be on the same Wi-Fi, ac-bar must be allowed in System Settings
+> Privacy & Security > Local Network, and a company VPN may hide your home network (see
+[Corporate VPN](#corporate-vpn)). **Enter manually** keeps the fields for typing them yourself.
+
+Midea's V3 protocol also needs a 64-byte **token** and a 32-byte **key** that the Midea cloud
+hands out once per device. ac-bar does not fetch them yet, so get them once with msmart-ng (the
+steps below also print the IP address and device ID, for manual entry). After that, ac-bar
+talks to the unit only on your network.
 
 1. **Close the Midea SmartHome (MSmartHome) app on your phone** while you do this and while
    you test. The unit accepts only one local connection at a time.
@@ -220,9 +230,12 @@ Smart Life account that owns the blaster.
    *Me* / *Home*) and scan it. Your devices then show up in the project's device list.
 5. **Access ID and Access Secret.** On the project's *Overview* tab, under *Authorization
    Key*: these are the two Tuya credentials the setup screen asks for.
-6. **Hub device ID.** In *Devices > All Devices*, find the IR blaster (often named
-   "IR remote" or "Smart IR") and copy its *Device ID*. With two blasters, enter both IDs
-   separated by commas.
+6. **Hub device ID.** You do not need to copy it: on the setup screen, **Find my hubs** lists
+   the IR blasters of your cloud project (Tuya category `wnykq`) and you tick yours. This uses
+   the *Query Devices in Project* API of the **IoT Core** service; if Tuya answers that the API
+   is not subscribed or authorized, check step 3. By hand: in *Devices > All Devices*, find the
+   IR blaster (often named "IR remote" or "Smart IR") and copy its *Device ID*. With two
+   blasters, enter both IDs separated by commas.
 7. **Virtual remotes.** Each AC remote you added under the blaster in Smart Life is a
    "virtual remote" with its own ID. You do not need to copy these: in the setup screen,
    **Load remotes** lists them by name, and you tick the ones that are air conditioners.
@@ -230,10 +243,12 @@ Smart Life account that owns the blaster.
 ### 3. Run the setup screen
 
 1. Start the app (`cargo run --release`, or the bundle below) and click **Set up**.
-2. **Midea:** IP address, device ID, token and key. Fields are checked when you leave them
-   (e.g. "The token must be exactly 128 characters").
+2. **Midea:** click **Find my air conditioner** and pick your unit (or **Enter manually**),
+   then paste the token and key. Fields are checked when you leave them (e.g. "The token must
+   be exactly 128 characters").
 3. **Tuya infrared remotes:** choose the region (data center), paste the Access ID and
-   Access Secret, enter the hub device ID(s) and click **Load remotes**. Tick each AC remote.
+   Access Secret, click **Find my hubs** and tick your hub (or type its device ID), then click
+   **Load remotes**. Tick each AC remote.
    An authentication error here usually means wrong credentials or a data center that does
    not match the account.
 4. **Rooms:** give each AC the name you want in the menu ("Living room", "Bedroom").
@@ -325,6 +340,8 @@ each **Save** or **Load remotes** may ask once per Keychain item it needs.)
 | Midea "credentials were rejected" | The token and key belong to another unit (a truncated or mistyped one is refused when you click **Save**), so the handshake fails | Re-run `msmart-ng discover <ip>` for this unit's IP and paste its token (128 chars) and key (64 chars) again. |
 | Tuya "credentials were rejected" | Wrong Access ID/Secret, or the project lost API authorization | Copy both again from the project's Overview; check the API services in step 2.3. |
 | Load remotes returns nothing or an error, and the credentials are right | **Region mismatch**: the project data center or the region chosen in setup differs from the Smart Life account's | Choose the account's data center in the setup screen; in the Tuya project, link the app account in that same data center. |
+| Find my air conditioner finds nothing | The Mac is on another network (guest Wi-Fi, Ethernet on another subnet), Local Network access is denied, a VPN or firewall drops broadcasts, or the unit is off | Join the AC's Wi-Fi, allow ac-bar in System Settings > Privacy & Security > Local Network, try with the VPN disconnected. `cargo run --example discover` runs the same scan from a terminal. Or use **Enter manually**. |
+| Find my hubs finds nothing or "can't use this API" | The Smart Life account is not linked to the cloud project, the data center does not match, or IoT Core is not subscribed | Link the app account (step 2.4), check the region, subscribe IoT Core; or type the hub ID. |
 | Load remotes finds no remotes | The AC remotes were not added under the blaster in Smart Life, or the hub ID is wrong | Add the remotes in Smart Life first; copy the blaster's Device ID again. |
 | Tuya error with "your Mac's date and time look wrong" | The Mac's clock is off, so the Tuya cloud rejects the request time (Tuya error 1013) | Turn on *System Settings > General > Date & Time > Set time and date automatically*. |
 | Tuya commands fail but the app was working | Internet down, or the Tuya trial/API subscription expired | Check the connection; renew the free IoT Core trial in the Tuya console. |
