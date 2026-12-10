@@ -2,6 +2,7 @@
 (function () {
   const MIN_TEMP = 16;
   const MAX_TEMP = 30;
+  const FANS = ['auto', 'low', 'mid', 'high'];
 
   function clampTemp(n) {
     return Math.min(MAX_TEMP, Math.max(MIN_TEMP, Math.round(n)));
@@ -33,6 +34,17 @@
       },
       pending: function () {
         return Object.assign({}, values);
+      },
+      // Send everything still waiting now (popover hiding: a hidden WebView's timers are
+      // not to be trusted with a command the user already made).
+      flush: function () {
+        Object.keys(values).forEach(function (ac) {
+          clearTimer(timers[ac]);
+          const v = values[ac];
+          delete timers[ac];
+          delete values[ac];
+          send(ac, v);
+        });
       },
     };
   }
@@ -96,9 +108,208 @@
     return err && ERROR_CODES.indexOf(err.code) >= 0 ? 'error.' + err.code : 'error.unknown';
   }
 
+  // Credentials rejected or setup missing: the fix is in Settings, not in retrying.
+  function errorAction(err) {
+    const code = err && err.code;
+    return code === 'auth' || code === 'setup_needed' ? 'settings' : 'retry';
+  }
+
+  // errors: acId -> { err, seq } where seq is the get_state counter when the error arrived.
+  // A healthy row from a get_state sent after the error (seq > err.seq) resolves it.
+  function clearResolvedErrors(errors, views, stateSeq) {
+    const out = {};
+    Object.keys(errors).forEach(function (id) {
+      const v = views.find(function (x) { return x.id === id; });
+      const healed = v && v.state && v.state.ok && stateSeq > errors[id].seq;
+      if (!healed) out[id] = errors[id];
+    });
+    return out;
+  }
+
+  function listState(views) {
+    if (!views) return 'loading';
+    return views.length ? 'list' : 'empty';
+  }
+
+  // "<key>_one" or "<key>_other" by the locale's plural rules (other categories fall back).
+  function pluralKey(prefix, locale, n) {
+    let cat = 'other';
+    try { cat = new Intl.PluralRules(locale).select(n); } catch (e) { /* bad tag: other */ }
+    return prefix + (cat === 'one' ? '_one' : '_other');
+  }
+
+  function formatCount(locale, n) {
+    try { return new Intl.NumberFormat(locale).format(n); } catch (e) { return String(n); }
+  }
+
+  function summaryText(t, locale, on, total) {
+    if (!total) return '';
+    return t(pluralKey('app.summary', locale, on), { count: formatCount(locale, on), total: formatCount(locale, total) });
+  }
+
+  // ---------- Setup screen (mirrors src/setup.rs; Rust re-validates everything) ----------
+
+  const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+  const IPV4_RE = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
+  const MAX_NAME = 64;
+
+  function parseHubIds(text) {
+    const out = [];
+    String(text || '').split(/[\s,]+/).forEach(function (h) {
+      if (h && out.indexOf(h) < 0) out.push(h);
+    });
+    return out;
+  }
+
+  function hexIssue(value, bytes, field) {
+    if (!/^[0-9a-fA-F]*$/.test(value)) return field + '_not_hex';
+    return value.length === bytes * 2 ? null : field + '_length';
+  }
+
+  function credIssue(value, field) {
+    return /\s/.test(value) || value.length > 256 ? field + '_invalid' : null;
+  }
+
+  // Returns an error token (same as Rust's `error.detail.<token>`) or null.
+  // ctx.secretsSet: { midea_token, ... } booleans; a blank secret that is set is fine.
+  function validateField(field, raw, ctx) {
+    const v = String(raw == null ? '' : raw).trim();
+    const set = (ctx && ctx.secretsSet) || {};
+    const secret = function (setKey, field, check) {
+      if (!v) return set[setKey] ? null : field + '_missing';
+      return check();
+    };
+    if (field === 'midea.name' || field.indexOf('remote:') === 0) {
+      if (!v) return 'name_missing';
+      return Array.from(v).length > MAX_NAME || /[\u0000-\u001f\u007f]/.test(v) ? 'name_too_long' : null;
+    }
+    switch (field) {
+      case 'midea.host':
+        return IPV4_RE.test(v) || (/^[0-9a-fA-F:.]+$/.test(v) && v.indexOf(':') >= 0) ? null : 'host_invalid';
+      case 'midea.device_id':
+        return /^\d{1,20}$/.test(v) && /[1-9]/.test(v) ? null : 'device_id_invalid';
+      case 'midea.token':
+        return secret('midea_token', 'token', function () { return hexIssue(v, 64, 'token'); });
+      case 'midea.key':
+        return secret('midea_key', 'key', function () { return hexIssue(v, 32, 'key'); });
+      case 'tuya.access_id':
+        return secret('tuya_access_id', 'access_id', function () { return credIssue(v, 'access_id'); });
+      case 'tuya.access_secret':
+        return secret('tuya_secret', 'access_secret', function () { return credIssue(v, 'access_secret'); });
+      case 'tuya.hub_ids': {
+        const hubs = parseHubIds(v);
+        const ok = hubs.length > 0 && hubs.length <= 4 && hubs.every(function (h) { return ID_RE.test(h); });
+        return ok ? null : 'hub_id_invalid';
+      }
+    }
+    return null;
+  }
+
+  const MIDEA_FIELDS = ['name', 'host', 'device_id', 'token', 'key'];
+
+  function mideaFilled(form) {
+    return MIDEA_FIELDS.some(function (f) { return String(form.midea[f] || '').trim() !== ''; });
+  }
+
+  function selectedRemotes(form) {
+    return form.remotes.filter(function (r) { return r.selected; });
+  }
+
+  // { field: token } for every invalid field. Sections left empty are not validated.
+  function validateForm(form, secretsSet) {
+    const ctx = { secretsSet: secretsSet || {} };
+    const errs = {};
+    const check = function (field, value) {
+      const e = validateField(field, value, ctx);
+      if (e) errs[field] = e;
+    };
+    if (mideaFilled(form)) {
+      MIDEA_FIELDS.forEach(function (f) { check('midea.' + f, form.midea[f]); });
+    }
+    const picked = selectedRemotes(form);
+    if (picked.length) {
+      check('tuya.access_id', form.tuya.access_id);
+      check('tuya.access_secret', form.tuya.access_secret);
+      picked.forEach(function (r) { check('remote:' + r.id, r.name); });
+    }
+    return errs;
+  }
+
+  function buildSaveRequest(form) {
+    const trim = function (x) { return String(x || '').trim(); };
+    const secrets = {};
+    const put = function (k, v) { if (trim(v)) secrets[k] = trim(v); };
+    const req = { type: 'setup_save', tuya_base_url: form.region, tuya: [], secrets: secrets };
+    if (mideaFilled(form)) {
+      req.midea = { name: trim(form.midea.name), host: trim(form.midea.host), device_id: trim(form.midea.device_id) };
+      put('midea_token', form.midea.token);
+      put('midea_key', form.midea.key);
+    }
+    const picked = selectedRemotes(form);
+    req.tuya = picked.map(function (r) { return { name: trim(r.name), hub_id: r.hub_id, remote_id: r.id }; });
+    if (picked.length) {
+      put('tuya_access_id', form.tuya.access_id);
+      put('tuya_secret', form.tuya.access_secret);
+    }
+    return req;
+  }
+
+  const DETAIL_FIELDS = {
+    host_invalid: 'midea.host',
+    device_id_invalid: 'midea.device_id',
+    token_missing: 'midea.token', token_not_hex: 'midea.token', token_length: 'midea.token',
+    key_missing: 'midea.key', key_not_hex: 'midea.key', key_length: 'midea.key',
+    access_id_missing: 'tuya.access_id', access_id_invalid: 'tuya.access_id',
+    access_secret_missing: 'tuya.access_secret', access_secret_invalid: 'tuya.access_secret',
+    hub_id_invalid: 'tuya.hub_ids',
+    region_invalid: 'tuya.region',
+  };
+
+  function fieldForDetail(token) {
+    return Object.prototype.hasOwnProperty.call(DETAIL_FIELDS, token) ? DETAIL_FIELDS[token] : null;
+  }
+
+  function remotesFromConfig(cfg) {
+    return ((cfg && cfg.tuya) || []).map(function (a) {
+      return { hub_id: a.hub_id, id: a.remote_id, label: a.remote_id, selected: true, name: a.name };
+    });
+  }
+
+  // Loaded remotes (in hub order) keep the user's selection and room names; configured
+  // remotes the hub no longer lists stay at the end so a save never drops them silently.
+  function mergeRemotes(current, loaded) {
+    const byId = {};
+    current.forEach(function (r) { byId[r.id] = r; });
+    const out = loaded.map(function (r) {
+      const old = byId[r.id];
+      const label = r.name || r.id;
+      return old
+        ? { hub_id: r.hub_id, id: r.id, label: label, selected: old.selected, name: old.name }
+        : { hub_id: r.hub_id, id: r.id, label: label, selected: false, name: label };
+    });
+    current.forEach(function (r) {
+      const listed = loaded.some(function (x) { return x.id === r.id; });
+      if (!listed && r.selected) out.push(r);
+    });
+    return out;
+  }
+
   window.acbarLogic = {
     MIN_TEMP: MIN_TEMP,
     MAX_TEMP: MAX_TEMP,
+    FANS: FANS,
+    errorAction: errorAction,
+    clearResolvedErrors: clearResolvedErrors,
+    listState: listState,
+    pluralKey: pluralKey,
+    summaryText: summaryText,
+    parseHubIds: parseHubIds,
+    validateField: validateField,
+    validateForm: validateForm,
+    buildSaveRequest: buildSaveRequest,
+    fieldForDetail: fieldForDetail,
+    remotesFromConfig: remotesFromConfig,
+    mergeRemotes: mergeRemotes,
     clampTemp: clampTemp,
     commandMessage: commandMessage,
     createTempDebouncer: createTempDebouncer,
