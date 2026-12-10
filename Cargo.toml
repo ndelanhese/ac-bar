@@ -1,0 +1,13 @@
+[package]
+name = "ac-bar"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+dirs = "7"
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+toml = "1"
+
+[dev-dependencies]
+tempfile = "3"
