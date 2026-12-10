@@ -1,40 +1,41 @@
 # Releasing
 
-Releases are built by [`.github/workflows/release.yml`](../.github/workflows/release.yml): a
-macOS job builds a universal (`arm64` + `x86_64`) `ac-bar.app`, packs it into
-`ac-bar-<version>-macos-universal.dmg` with its `.sha256` and uploads them as an artifact; a
-separate publish job (no project code runs there) adds a build provenance attestation and
-creates the GitHub Release, marked pre-release while the version is below 1.0.0.
+Releases are built **on the maintainer's Mac** and uploaded by hand to GitHub Releases. There is
+no release workflow (GitHub's macOS runners are scarce and a release needs nothing CI adds).
+`scripts/make-dmg.sh` builds a universal (`arm64` + `x86_64`) `ac-bar.app` and packs it into
+`target/dmg/ac-bar-<version>-macos-universal.dmg` with a `.sha256` file. Releases are marked
+pre-release while the version is below 1.0.0.
 
 The project has **no Apple Developer account**: the DMG is **ad-hoc signed and not
 notarized**, and users approve the first launch once in *System Settings > Privacy & Security >
-Open Anyway* (README > Install). The workflow uses **no secrets at all**; the build job has a
-read-only token, and only the publish job can write (`contents`, `id-token`, `attestations`).
+Open Anyway* (README > Install).
 
 ## Cut a release
 
 1. Pick the version (Semantic Versioning), e.g. `0.2.0`.
 2. Set `version = "0.2.0"` in `Cargo.toml` and run `cargo check` (updates `Cargo.lock`).
 3. In `CHANGELOG.md`, rename `## [Unreleased]` to `## [0.2.0] - YYYY-MM-DD` and add a fresh
-   empty `## [Unreleased]` above it. This section becomes the release notes (if it is missing
-   or empty, GitHub's generated notes are used).
-4. Commit (`chore: release 0.2.0`), open a PR, merge it to `main`.
-5. Tag the merge commit and push the tag:
+   empty `## [Unreleased]` above it. This section becomes the release notes.
+4. Commit (`chore: release 0.2.0`), open a PR, merge it to `main`, then `git switch main && git pull`.
+5. Build (needs both Rust targets once: `rustup target add aarch64-apple-darwin
+   x86_64-apple-darwin`; or `TARGETS=aarch64-apple-darwin scripts/make-dmg.sh` for an
+   `arm64`-only image):
 
    ```sh
-   git switch main && git pull
-   git tag -a v0.2.0 -m "ac-bar 0.2.0"
-   git push origin v0.2.0
+   scripts/make-dmg.sh
    ```
 
-The workflow fails early if the tag (`v0.2.0`) does not equal `v` + the `Cargo.toml` version.
+6. Publish the DMG and its checksum:
 
-**Dry run:** *Actions > Release > Run workflow* on any branch builds the DMG and uploads it as a
-workflow artifact (`ac-bar-dmg`), without attestation or release.
+   ```sh
+   gh release create v0.2.0 \
+     target/dmg/ac-bar-0.2.0-macos-universal.dmg \
+     target/dmg/ac-bar-0.2.0-macos-universal.dmg.sha256 \
+     --title "ac-bar 0.2.0" --notes-file <(sed -n '/^## \[0.2.0\]/,/^## \[/p' CHANGELOG.md | sed '$d') \
+     --prerelease
+   ```
 
-**Locally:** `scripts/make-dmg.sh` (needs both Rust targets: `rustup target add
-aarch64-apple-darwin x86_64-apple-darwin`), or `TARGETS=aarch64-apple-darwin
-scripts/make-dmg.sh` for an `arm64`-only image.
+   (Drop `--prerelease` from 1.0.0 on.) `gh release create` also creates the tag `v0.2.0`.
 
 ## Optional: Developer ID signing and notarization (not used by releases)
 
@@ -69,15 +70,12 @@ from `NSLocalNetworkUsageDescription`, not by an entitlement.
 shasum -a 256 ac-bar-0.2.0-macos-universal.dmg
 cat ac-bar-0.2.0-macos-universal.dmg.sha256
 
-# 2. Build provenance: built by this repository's release workflow (needs the gh CLI)
-gh attestation verify ac-bar-0.2.0-macos-universal.dmg --repo ndelanhese/ac-bar
-
-# 3. Signature of the app (after dragging it to Applications)
+# 2. Signature of the app (after dragging it to Applications)
 codesign -dv --verbose=2 /Applications/ac-bar.app   # Signature=adhoc for releases
 codesign --verify --strict --deep /Applications/ac-bar.app
 lipo -info /Applications/ac-bar.app/Contents/MacOS/ac-bar   # x86_64 arm64
 
-# 4. Gatekeeper assessment
+# 3. Gatekeeper assessment
 spctl -a -vv /Applications/ac-bar.app
 #   rejected (expected for the ad-hoc release builds; approve once with Open Anyway)
 ```
@@ -86,6 +84,6 @@ spctl -a -vv /Applications/ac-bar.app
 
 `ac-bar.app` plus an `Applications` symlink, created with `hdiutil create -format UDZO`. No
 background picture or custom Finder window: both need a `.DS_Store` written by Finder through
-AppleScript (unreliable on headless CI) or a committed binary `.DS_Store` (on the never-commit
+AppleScript (unreliable) or a committed binary `.DS_Store` (on the never-commit
 list). Note: on macOS 27, `hdiutil create/attach/detach` print a deprecation warning pointing to
-`diskutil image`; they still work, and the GitHub runners use older macOS versions.
+`diskutil image`; they still work.
