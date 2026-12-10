@@ -41,13 +41,6 @@
     let loginWant = null; // the value the user just asked for (Settings switch), while busy
     let lastLogin = { status: null, err: null }; // what the system said last (Settings row)
 
-    // error.detail.<token> when the locale has it, else the generic message for the code.
-    function errorText(err) {
-      const key = 'error.detail.' + (err && err.detail);
-      const s = t(key);
-      return s !== key ? s : t(L.errorKey(err));
-    }
-
     function needsLoginItemsLink(status, err) {
       return status === 'requires_approval' || !!(err && err.detail === 'login_item_denied');
     }
@@ -75,10 +68,13 @@
         if (state.probe === 'asked') text = t('onboarding.network.asked');
         if (state.probe === 'failed') {
           const err = state.probeErr || {};
-          text = errorText(err);
-          const h = L.hintKey(err, 'midea');
-          // The LAN hints already name the Local Network setting; otherwise say where it is.
-          hint = h ? t(h) : t('onboarding.network.denied');
+          // The probe never talks to an AC, so never "can't reach this air conditioner": the
+          // specific detail text if there is one (no local network), else where the Local Network
+          // setting is; plus the neutral, VPN-aware hint for the failure token.
+          const key = 'error.detail.' + err.detail;
+          text = t(key) !== key ? t(key) : t('onboarding.network.denied');
+          const h = L.hintKey(err);
+          hint = h ? t(h) : '';
           kind = 'error';
         }
       }
