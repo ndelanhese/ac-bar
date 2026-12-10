@@ -536,27 +536,30 @@ blaster, these checks are the most useful feedback (open an issue with the resul
    `MIDEA_HOST=<ip> MIDEA_DEVICE_ID=<id> MIDEA_TOKEN=<hex> MIDEA_KEY=<hex> cargo run --example midea_smoke -- get`,
    then `-- set power on`, `-- set temp 24`, `-- set mode cool`, `-- set fan low`. With the
    phone app open, `get` should return an `Unreachable` error, not hang.
-4. **Tuya smoke (CLI):**
+4. **Get token and key:** in setup, with the phone app closed, **Find my air conditioner**, then
+   **Get token and key** with no account. Report the message if it fails, then try the DE and KR
+   regions under **More options**. Then **Save** and check that the popover controls the unit.
+5. **Tuya smoke (CLI):**
    `TUYA_ACCESS_ID=... TUYA_ACCESS_SECRET=... TUYA_BASE_URL=<your data center> cargo run --example tuya_smoke -- <hub_id> list`,
    then `-- <hub_id> <remote_id> power on` and `-- <hub_id> <remote_id> temp 24`; the AC
    should beep and react.
-5. **In the app:** power, temperature (press `+` several times quickly: one command is sent),
+6. **In the app:** power, temperature (press `+` several times quickly: one command is sent),
    mode and fan on each AC. Midea shows the unit's real state after reopening the popover;
    Tuya rows show "Command sent ... ago".
-6. **VPN:** run `ac-bar diagnose` with the VPN off and on and compare the `VERDICT` lines;
+7. **VPN:** run `ac-bar diagnose` with the VPN off and on and compare the `VERDICT` lines;
    use the popover with the VPN on. Toggle the VPN while the app runs: no restart needed.
-7. **Sleep/wake:** close the lid for a few minutes, wake, open the popover: states refresh and
+8. **Sleep/wake:** close the lid for a few minutes, wake, open the popover: states refresh and
    commands work without restarting.
-8. **Locale:** set macOS to Portuguese (Brazil) (*System Settings > General > Language &
+9. **Locale:** set macOS to Portuguese (Brazil) (*System Settings > General > Language &
    Region*), restart the app: the popover, setup screen and the Local Network prompt are in
    Portuguese.
-9. **Local Network permission:** on first Midea use from the `.app`, macOS asks for Local
+10. **Local Network permission:** on first Midea use from the `.app`, macOS asks for Local
    Network access; after allowing it, Midea control works from the bundle. The welcome
    screen's **Ask for access** should bring up the same prompt (it sends one mDNS question to
    224.0.0.251, never to the unit; whether the unit answers is shown by the normal refresh).
-10. **Download and first launch:** download the `.dmg` from Releases in a browser, drag to
+11. **Download and first launch:** download the `.dmg` from Releases in a browser, drag to
     Applications, open it, follow [Install](#install); the welcome screens open by themselves.
-11. **Start at login:** enable it in the welcome or Settings, log out and in: ac-bar starts.
+12. **Start at login:** enable it in the welcome or Settings, log out and in: ac-bar starts.
     Turn it off in *System Settings > General > Login Items & Extensions*, reopen Settings in ac-bar: the
     switch shows off.
 
