@@ -317,6 +317,65 @@
     return out;
   }
 
+  // ---------- Find (Midea discovery, Tuya hubs) ----------
+
+  // One scan at a time: idle -> busy -> done | none | failed. Replies that arrive while not busy
+  // (after a timeout, or never asked for) are dropped. The host bounds a scan at a few seconds;
+  // the UI's own timeout only guards against a reply that never comes.
+  function scanInit() {
+    return { phase: 'idle', items: [], err: null };
+  }
+
+  function scanReduce(s, ev) {
+    switch (ev.type) {
+      case 'start':
+        return s.phase === 'busy' ? s : { phase: 'busy', items: [], err: null };
+      case 'result': {
+        if (s.phase !== 'busy') return s;
+        const r = ev.result || {};
+        if (r.ok) {
+          const items = Array.isArray(r.ok) ? r.ok : [];
+          return { phase: items.length ? 'done' : 'none', items: items, err: null };
+        }
+        return { phase: 'failed', items: [], err: r.err || {} };
+      }
+      case 'timeout':
+        return s.phase === 'busy' ? { phase: 'failed', items: [], err: { code: 'unreachable' } } : s;
+      default:
+        return s;
+    }
+  }
+
+  // Found Midea units for display; `configured`: the unit already in config.toml (same id).
+  function discoveredRows(found, configured) {
+    const id = configured && configured.device_id ? String(configured.device_id) : null;
+    return (Array.isArray(found) ? found : [])
+      .filter(function (d) { return d && typeof d.host === 'string' && typeof d.device_id === 'string'; })
+      .map(function (d) {
+        return { host: d.host, device_id: d.device_id, version: d.version, configured: d.device_id === id };
+      });
+  }
+
+  // Adds or removes a hub id in the comma-separated hub field (at most 4, like the host).
+  function toggleHubId(text, id, on) {
+    const hubs = parseHubIds(text).filter(function (h) { return h !== id; });
+    if (on) {
+      const before = parseHubIds(text);
+      if (before.indexOf(id) >= 0) return before.join(', ');
+      if (hubs.length < 4) hubs.push(id);
+    }
+    return hubs.join(', ');
+  }
+
+  function hubsRequest(form) {
+    const msg = { type: 'tuya_list_hubs', base_url: form.region };
+    const id = String(form.tuya.access_id || '').trim();
+    const secret = String(form.tuya.access_secret || '').trim();
+    if (id) msg.access_id = id;
+    if (secret) msg.access_secret = secret;
+    return msg;
+  }
+
   // ---------- Onboarding (welcome -> start at login -> local network -> setup hand-off) ----------
 
   const ONBOARDING_STEPS = ['welcome', 'login', 'network', 'setup'];
@@ -398,6 +457,11 @@
   }
 
   window.acbarLogic = {
+    scanInit: scanInit,
+    scanReduce: scanReduce,
+    discoveredRows: discoveredRows,
+    toggleHubId: toggleHubId,
+    hubsRequest: hubsRequest,
     onboardingInit: onboardingInit,
     onboardingReduce: onboardingReduce,
     onboardingProgress: onboardingProgress,

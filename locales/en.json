@@ -200,9 +200,9 @@
   "setup.hubs.found_one": "{count} IR hub found. Choose it, then load its remotes.",
   "setup.hubs.found_other": "{count} IR hubs found. Choose yours, then load their remotes.",
   "setup.hubs.list": "IR hubs",
-  "setup.hubs.offline": "Offline",
   "setup.hubs.none": "No IR hub in this cloud project. Link your Smart Life account to the project on the Tuya Developer Platform, or type the hub ID below.",
   "setup.hubs.error.remote": "Tuya returned an error. Check that the IoT Core service is subscribed in your cloud project.",
   "error.detail.tuya_service_not_subscribed": "Your Tuya cloud project can't use this API yet. On the Tuya Developer Platform, open the project's Service API tab, subscribe to IoT Core and IR Control Hub Open Service, then try again.",
-  "error.detail.tuya_permission_denied": "Tuya denied access. Check that your Smart Life account is linked to this cloud project (Devices > Link App Account) and that the data center matches it."
+  "error.detail.tuya_permission_denied": "Tuya denied access. Check that your Smart Life account is linked to this cloud project (Devices > Link App Account) and that the data center matches it.",
+  "setup.hubs.offline_meta": "Offline · {id}"
 }

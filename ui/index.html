@@ -184,6 +184,17 @@
         <legend class="group-title" data-i18n="setup.midea.title"></legend>
         <p class="group-help" data-i18n="setup.midea.help"></p>
         <div class="group-box">
+          <div class="frow find-row">
+            <button class="primary-btn find-btn" id="find-ac" type="button" aria-describedby="find-ac-status">
+              <span class="spinner" aria-hidden="true"></span>
+              <svg class="icon" aria-hidden="true"><use href="#i-network"/></svg>
+              <span id="find-ac-label" data-i18n="setup.discover.find"></span>
+            </button>
+            <p class="remotes-status" id="find-ac-status" role="status" aria-live="polite"></p>
+            <ul class="remotes" id="found-acs" role="radiogroup" data-i18n-aria-label="setup.discover.list" hidden></ul>
+            <button class="text-btn manual-btn" id="midea-manual-btn" type="button" aria-expanded="false" aria-controls="midea-manual" hidden><span data-i18n="setup.discover.manual"></span></button>
+          </div>
+          <div class="manual" id="midea-manual">
           <div class="frow" data-field="midea.host">
             <label class="f-label" for="f-host" data-i18n="setup.field.host"></label>
             <input class="f-input" id="f-host" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="64" aria-describedby="f-host-hint f-host-err">
@@ -195,6 +206,7 @@
             <input class="f-input" id="f-device" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" maxlength="24" aria-describedby="f-device-hint f-device-err">
             <p class="f-hint" id="f-device-hint" data-i18n="setup.hint.device_id"></p>
             <p class="f-error" id="f-device-err" hidden></p>
+          </div>
           </div>
           <div class="frow" data-field="midea.token" data-secret="midea_token">
             <label class="f-label" for="f-token" data-i18n="setup.field.token"></label>
@@ -241,6 +253,15 @@
               <button class="reveal" type="button" aria-controls="f-access-secret" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-eye"/></svg></button>
             </div>
             <p class="f-error" id="f-access-secret-err" hidden></p>
+          </div>
+          <div class="frow find-row">
+            <button class="pill-btn load-btn" id="find-hubs" type="button" aria-describedby="find-hubs-status">
+              <span class="spinner" aria-hidden="true"></span>
+              <svg class="icon" aria-hidden="true"><use href="#i-network"/></svg>
+              <span data-i18n="setup.hubs.find"></span>
+            </button>
+            <p class="remotes-status" id="find-hubs-status" role="status" aria-live="polite"></p>
+            <ul class="remotes" id="found-hubs" data-i18n-aria-label="setup.hubs.list" hidden></ul>
           </div>
           <div class="frow" data-field="tuya.hub_ids">
             <label class="f-label" for="f-hubs" data-i18n="setup.field.hub_ids"></label>

@@ -14,6 +14,10 @@
 //   login=          enabled | requires_approval (after set) | denied (set fails) | unbundled
 //                   (default: not registered; set succeeds)
 //   probe=          asked (default) | denied (no_route) | timeout | nolan | slow
+//   discover=       one | many (default: two, one already set up) | none | denied (no_route) |
+//                   nolan | slow | lost (never answers: the UI's own timeout)
+//   hubs=           one (default: two, one offline) | none | denied (tuya_service_not_subscribed) |
+//                   auth | slow
 // window.__mock.sent holds every message the UI posted (for counting debounced commands).
 (function () {
   if (window.ipc) return;
@@ -73,6 +77,18 @@
     return { status: loginStatus, err: err || null };
   }
   const saveMode = params.get('save') || '';
+  const discoverMode = params.get('discover') || '';
+  const hubsMode = params.get('hubs') || '';
+  // Documentation addresses (RFC 5737) and made-up ids only.
+  const UNITS = [
+    { host: '192.168.1.50', port: 6444, device_id: '151732605164864', device_type: 172, version: 3 },
+    { host: '192.168.1.51', port: 6444, device_id: '20015998343868', device_type: 172, version: 3 },
+    { host: '192.168.1.52', port: 6444, device_id: '66', device_type: 172, version: 2 },
+  ];
+  const HUBS = [
+    { id: 'eb1a2b3c4d5e6f7a8b9c', name: 'Living room IR', online: true },
+    { id: 'eb9f8e7d6c5b4a3f2e1d', name: 'Bedroom IR', online: false },
+  ];
 
   const ACCENTS = { a: 'á', e: 'é', i: 'î', o: 'ö', u: 'ü', c: 'ç', n: 'ñ', s: 'š', A: 'Å', E: 'É', O: 'Ø' };
   // Accents every vowel-ish letter and pads by ~40% (placeholders like {time} are kept intact).
@@ -165,6 +181,28 @@
         }[probeMode];
         if (r) window.acbar.onProbe(r);
       }, probeMode === 'slow' ? 60000 : 900);
+    } else if (msg.type === 'discover_midea') {
+      if (discoverMode === 'lost') return;
+      reply(function () {
+        const r = {
+          one: { ok: UNITS.slice(1, 2) },
+          many: { ok: UNITS },
+          none: { ok: [] },
+          denied: { err: { code: 'unreachable', detail: 'no_route' } },
+          nolan: { err: { code: 'unreachable', detail: 'no_local_network' } },
+        }[discoverMode] || { ok: UNITS.slice(0, 2) };
+        window.acbar.onDiscovered(clone(r));
+      }, discoverMode === 'slow' ? 60000 : 1800);
+    } else if (msg.type === 'tuya_list_hubs') {
+      reply(function () {
+        const r = {
+          one: { ok: HUBS.slice(0, 1) },
+          none: { ok: [] },
+          denied: { err: { code: 'remote', detail: 'tuya_service_not_subscribed' } },
+          auth: { err: { code: 'auth', detail: '1004' } },
+        }[hubsMode] || { ok: HUBS };
+        window.acbar.onHubs(clone(r));
+      }, hubsMode === 'slow' ? 60000 : 900);
     } else if (msg.type === 'hide') {
       window.acbar.onHide();
     } else if (msg.type === 'command') {
