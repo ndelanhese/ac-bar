@@ -317,7 +317,72 @@
     return out;
   }
 
+  // ---------- Onboarding (welcome -> start at login -> local network -> setup hand-off) ----------
+
+  const ONBOARDING_STEPS = ['welcome', 'login', 'network', 'setup'];
+
+  function onboardingInit() {
+    return { step: 'welcome', login: null, loginErr: null, probe: 'idle', probeErr: null, done: false, exit: null };
+  }
+
+  // Pure reducer; unknown events and anything after `done` return the same object.
+  function onboardingReduce(s, ev) {
+    if (s.done) return s;
+    const i = ONBOARDING_STEPS.indexOf(s.step);
+    const to = function (patch) { return Object.assign({}, s, patch); };
+    switch (ev.type) {
+      case 'next':
+        return i < ONBOARDING_STEPS.length - 1 ? to({ step: ONBOARDING_STEPS[i + 1] }) : s;
+      case 'back':
+        return i > 0 ? to({ step: ONBOARDING_STEPS[i - 1] }) : s;
+      case 'not_now':
+        return s.step === 'login' ? to({ step: 'network' }) : s;
+      case 'skip':
+        return to({ done: true, exit: 'main' });
+      case 'finish':
+        return to({ done: true, exit: ev.setup ? 'setup' : 'main' });
+      case 'login_result':
+        return to({ login: ev.status || null, loginErr: ev.err || null });
+      case 'probe_start':
+        // One probe at a time; retrying is always a new click, never a loop.
+        return s.probe === 'busy' ? s : to({ probe: 'busy', probeErr: null });
+      case 'probe_result': {
+        if (s.probe !== 'busy') return s;
+        const r = ev.result || {};
+        return r.ok ? to({ probe: r.ok, probeErr: null }) : to({ probe: 'failed', probeErr: r.err || {} });
+      }
+      default:
+        return s;
+    }
+  }
+
+  function onboardingProgress(s) {
+    return { step: ONBOARDING_STEPS.indexOf(s.step) + 1, total: ONBOARDING_STEPS.length };
+  }
+
+  // What the primary button does on the current step.
+  function onboardingPrimary(s) {
+    if (s.step === 'welcome') return 'start';
+    if (s.step === 'login') return (s.login === 'enabled' || s.login === 'requires_approval') && !s.loginErr ? 'continue' : 'enable';
+    if (s.step === 'network') return s.probe === 'failed' ? 'retry' : s.probe === 'reachable' || s.probe === 'asked' ? 'continue' : 'allow';
+    return 'setup';
+  }
+
+  // Locale key of the line under a login item control (onboarding and Settings), or null.
+  function loginNote(status, err) {
+    if (err && err.detail) return 'error.detail.' + err.detail;
+    if (status === 'enabled') return 'login.status.enabled';
+    if (status === 'requires_approval') return 'login.status.requires_approval';
+    if (status === 'not_found') return 'error.detail.login_item_not_found';
+    return null;
+  }
+
   window.acbarLogic = {
+    onboardingInit: onboardingInit,
+    onboardingReduce: onboardingReduce,
+    onboardingProgress: onboardingProgress,
+    onboardingPrimary: onboardingPrimary,
+    loginNote: loginNote,
     MIN_TEMP: MIN_TEMP,
     MAX_TEMP: MAX_TEMP,
     FANS: FANS,
