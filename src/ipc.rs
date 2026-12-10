@@ -1,5 +1,6 @@
 //! JS <-> Rust bridge: parsing of messages posted by the UI and safe building of the
 //! `window.acbar.*` calls evaluated in the webview.
+use crate::midea_cloud::FetchRequest;
 use crate::model::{Command, ErrorCode, ErrorInfo};
 use crate::setup::{HubsRequest, RemotesRequest, SaveRequest};
 use serde::Deserialize;
@@ -51,6 +52,10 @@ pub enum IpcMsg {
     /// Setup "Find my hubs": reply `onHubs({id, ok: [hub]} | {id, err})`, same rules. Carries the typed Tuya
     /// credentials once (blank: use the Keychain); they are never sent back.
     TuyaListHubs(HubsRequest),
+    /// Setup "Get token and key": reply `onMideaCloud({id, ok: true} | {id, err, lan})`, same
+    /// one-at-a-time rules. Carries the Midea account and password once; the fetched keys wait
+    /// in the host's pending slot and are never sent back.
+    MideaCloudFetch(FetchRequest),
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -103,6 +108,7 @@ impl IpcMsg {
             IpcMsg::LocalNetworkProbe => "local_network_probe",
             IpcMsg::DiscoverMidea(_) => "discover_midea",
             IpcMsg::TuyaListHubs(_) => "tuya_list_hubs",
+            IpcMsg::MideaCloudFetch(_) => "midea_cloud_fetch",
         }
     }
 }

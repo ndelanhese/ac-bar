@@ -175,6 +175,7 @@ fn stamp() -> String {
 // ---------- Secrets ----------
 
 /// The account password, typed once in setup. Wiped from this process's copy on drop.
+#[derive(Clone)]
 pub struct Password(Zeroizing<String>);
 
 impl std::fmt::Debug for Password {
@@ -240,7 +241,7 @@ impl Keys {
 // ---------- IPC request ----------
 
 /// `midea_cloud_fetch`: sent once by setup's "Get token and key". The reply never carries keys.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FetchRequest {
     /// Echoed in the reply (stale replies are dropped by the UI).

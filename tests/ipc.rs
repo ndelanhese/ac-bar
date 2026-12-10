@@ -334,3 +334,47 @@ fn scan_replies_echo_the_request_id() {
     );
     assert!(ipc::DETAIL_TOKENS.contains(&"scan_busy"));
 }
+
+#[test]
+fn midea_cloud_fetch_is_strictly_parsed_and_never_logged() {
+    let raw = r#"{"type":"midea_cloud_fetch","id":4,"host":"192.168.1.50","device_id":"20015998343868","account":"someone@example.com","password":"dummy-pass-123"}"#;
+    let m = ipc::parse(raw).unwrap();
+    assert_eq!(m.kind(), "midea_cloud_fetch");
+    let IpcMsg::MideaCloudFetch(req) = &m else {
+        panic!("not a cloud fetch: {m:?}");
+    };
+    assert_eq!(req.id, 4);
+    let dbg = format!("{m:?}");
+    assert!(
+        !dbg.contains("dummy-pass") && !dbg.contains("someone@"),
+        "{dbg}"
+    );
+    // Every field is required; nothing else is accepted.
+    for bad in [
+        r#"{"type":"midea_cloud_fetch","id":4,"host":"h","device_id":"1","account":"a"}"#,
+        r#"{"type":"midea_cloud_fetch","host":"h","device_id":"1","account":"a","password":"p"}"#,
+        r#"{"type":"midea_cloud_fetch","id":4,"device_id":"1","account":"a","password":"p"}"#,
+        r#"{"type":"midea_cloud_fetch","id":4,"host":"h","device_id":1,"account":"a","password":"p"}"#,
+        r#"{"type":"midea_cloud_fetch","id":4,"host":"h","device_id":"1","account":"a","password":"p","region":"US"}"#,
+        r#"{"type":"midea_cloud_fetch","id":-4,"host":"h","device_id":"1","account":"a","password":"p"}"#,
+    ] {
+        assert!(ipc::parse(bad).is_err(), "accepted: {bad}");
+    }
+    // Not a setup form: the small cap applies, checked before parsing.
+    let big = format!(
+        r#"{{"type":"midea_cloud_fetch","id":4,"host":"h","device_id":"1","account":"a","password":"{}"}}"#,
+        "x".repeat(MAX_MESSAGE_LEN)
+    );
+    assert_eq!(
+        ipc::parse(&big).unwrap_err().detail.as_deref(),
+        Some("ipc_too_large")
+    );
+}
+
+#[test]
+fn setup_save_accepts_the_cloud_keys_flag_only_as_a_bool() {
+    let ok = r#"{"type":"setup_save","tuya_base_url":"u","midea_cloud_keys":true}"#;
+    assert!(ipc::parse(ok).is_ok());
+    let bad = r#"{"type":"setup_save","tuya_base_url":"u","midea_cloud_keys":"yes"}"#;
+    assert!(ipc::parse(bad).is_err());
+}

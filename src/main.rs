@@ -22,9 +22,11 @@
 //! `AC_BAR_SHOW_ON_START=1` opens the popover at launch, `AC_BAR_DEBUG=1` logs IPC/focus
 //! events (message kinds and sizes only, never payloads).
 use ac_bar::config::Config;
+use ac_bar::drivers::midea::MideaDriver;
 use ac_bar::i18n::{self, Locale};
 use ac_bar::ipc::{self, js_call, IpcMsg};
 use ac_bar::login_item::{self, FakeLoginItem, LoginItem, LoginItemStatus, SystemLoginItem};
+use ac_bar::midea_cloud::{self, FetchError, FetchRequest, Keys, Pending};
 use ac_bar::model::{Command, ErrorCode, ErrorInfo};
 use ac_bar::popover::{self, CachedPush, PageState, Rect, Size, WIDTH};
 use ac_bar::prefs::Prefs;
@@ -114,6 +116,10 @@ enum UserEvent {
     /// A discovery scan (`onDiscovered`) or hub listing (`onHubs`) finished: clear its in-flight
     /// flag, then reply.
     ScanDone(Scan, Value),
+    /// "Get token and key" finished (request id; the unit's id and its keys, or the error).
+    CloudDone(u32, Result<(u64, Keys), FetchError>),
+    /// The pending keys of that generation reached `midea_cloud::PENDING_TTL`.
+    CloudExpire(u64),
     Exit,
 }
 
@@ -244,6 +250,12 @@ struct App {
     /// A Midea discovery scan / Tuya hub listing is running: a second request is ignored.
     discovering: bool,
     listing_hubs: bool,
+    /// "Get token and key" is running, and the id of the request whose result may still be kept
+    /// (`None` once setup closed: a late result is then dropped).
+    fetching_cloud: bool,
+    cloud_req: Option<u32>,
+    /// Keys fetched from the Midea cloud, waiting for Save (memory only, see `midea_cloud::Pending`).
+    cloud_pending: Pending,
 }
 
 impl App {
@@ -640,8 +652,14 @@ impl App {
         });
     }
 
-    fn setup_save(&self, req: setup::SaveRequest) {
+    fn setup_save(&self, mut req: setup::SaveRequest) {
         let proxy = self.proxy.clone();
+        if let Err(e) = setup::use_cloud_keys(&mut req, &self.cloud_pending, Instant::now()) {
+            log(&format!("setup_error code={e}"));
+            let r: Result<(), _> = Err(e);
+            let _ = proxy.send_event(UserEvent::Call("onSetupResult", vec![result_json(r)]));
+            return;
+        }
         if self.demo {
             let r: Result<(), _> = Err(err_info(ErrorCode::Invalid, "demo_mode"));
             let _ = proxy.send_event(UserEvent::Call("onSetupResult", vec![result_json(r)]));
@@ -804,6 +822,89 @@ impl App {
         });
     }
 
+    /// "Get token and key": sign in to the user's Midea SmartHome account, fetch the unit's token
+    /// and key, confirm them with a handshake, and keep them in the pending slot for Save. The
+    /// reply says only ok or why not. The password lives in `req` and is wiped when it drops.
+    fn midea_cloud_fetch(&mut self, req: FetchRequest) {
+        let id = req.id;
+        if self.fetching_cloud {
+            log("cloud_busy");
+            return self.run_js(&js_call("onMideaCloud", &[ipc::scan_busy(id)]));
+        }
+        self.cloud_pending.clear(); // a new fetch replaces whatever was waiting
+        self.fetching_cloud = true;
+        self.cloud_req = Some(id);
+        let (proxy, demo) = (self.proxy.clone(), self.demo);
+        self.rt.spawn(async move {
+            let res = if demo {
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+                // Demo: zero keys (Save answers demo_mode anyway); never the network.
+                let zero = Keys::new(&"0".repeat(128), &"0".repeat(64));
+                zero.map(|k| (1, k)).ok_or(FetchError {
+                    lan: false,
+                    err: err_info(ErrorCode::Io, "task_failed"),
+                })
+            } else {
+                match req.check() {
+                    Err(err) => Err(FetchError { lan: false, err }),
+                    Ok((host, device_id)) => guarded(async move {
+                        let verify = async move |k: &Keys| {
+                            let (token, key) = k.bytes();
+                            MideaDriver::new(host, device_id, token, key)
+                                .check_auth()
+                                .await
+                        };
+                        let cloud = midea_cloud::Cloud::default();
+                        midea_cloud::fetch_keys(
+                            &cloud,
+                            req.account(),
+                            req.password(),
+                            device_id,
+                            verify,
+                            midea_cloud::FETCH_TIMEOUT,
+                        )
+                        .await
+                        .map(|k| (device_id, k))
+                    })
+                    .await
+                    .unwrap_or_else(|err| Err(FetchError { lan: false, err })),
+                }
+            };
+            if let Err(e) = &res {
+                log(&format!("cloud_error lan={} code={}", e.lan, e.err));
+            }
+            let _ = proxy.send_event(UserEvent::CloudDone(id, res));
+        });
+    }
+
+    fn on_cloud_done(&mut self, id: u32, res: Result<(u64, Keys), FetchError>) {
+        self.fetching_cloud = false;
+        // Setup was closed (or the page reloaded) meanwhile: drop the keys, say nothing.
+        if self.cloud_req.take() != Some(id) {
+            return;
+        }
+        let reply = match res {
+            Ok((device_id, keys)) => {
+                let gen = self.cloud_pending.put(device_id, keys, Instant::now());
+                log("cloud_done");
+                let proxy = self.proxy.clone();
+                self.rt.spawn(async move {
+                    tokio::time::sleep(midea_cloud::PENDING_TTL).await;
+                    let _ = proxy.send_event(UserEvent::CloudExpire(gen));
+                });
+                midea_cloud::reply(id, &Ok(()))
+            }
+            Err(e) => midea_cloud::reply(id, &Err(e)),
+        };
+        self.run_js(&js_call("onMideaCloud", &[reply]));
+    }
+
+    /// Setup closed or page reloaded: fetched keys go, and a fetch still running is disowned.
+    fn forget_cloud_keys(&mut self) {
+        self.cloud_pending.clear();
+        self.cloud_req = None;
+    }
+
     fn on_scan_done(&mut self, scan: Scan, reply: Value) {
         let func = match scan {
             Scan::Midea => {
@@ -841,7 +942,10 @@ impl App {
                 self.page.setup_open = true;
                 self.setup_get();
             }
-            IpcMsg::SetupClose => self.page.setup_open = false,
+            IpcMsg::SetupClose => {
+                self.page.setup_open = false;
+                self.forget_cloud_keys();
+            }
             IpcMsg::SetupLoadRemotes(req) => self.setup_load_remotes(req),
             IpcMsg::SetupSave(req) => self.setup_save(req),
             IpcMsg::LoginItemGet => self.login_item(None),
@@ -855,6 +959,7 @@ impl App {
             IpcMsg::LocalNetworkProbe => self.local_network_probe(),
             IpcMsg::DiscoverMidea(req) => self.discover_midea(req.id),
             IpcMsg::TuyaListHubs(req) => self.tuya_list_hubs(req),
+            IpcMsg::MideaCloudFetch(req) => self.midea_cloud_fetch(req),
             IpcMsg::Hide => {
                 self.hide();
                 // Give keyboard focus back to the app that had it before the popover.
@@ -991,6 +1096,9 @@ fn main() {
         demo_onboarding_done: true,
         discovering: false,
         listing_hubs: false,
+        fetching_cloud: false,
+        cloud_req: None,
+        cloud_pending: Pending::default(),
     };
     log(if demo {
         "started mode=demo"
@@ -1052,11 +1160,19 @@ fn main() {
                 UserEvent::ServiceReady(gen, svc, status, err) => {
                     app.on_service_ready(gen, svc, status, err)
                 }
-                UserEvent::Rebuild => app.spawn_build(),
+                UserEvent::Rebuild => {
+                    // Saved: the fetched keys are in the Keychain now.
+                    app.cloud_pending.clear();
+                    app.spawn_build();
+                }
                 UserEvent::Call(func, args) => app.run_js(&js_call(func, &args)),
                 // A command on a replaced service has nothing to push.
                 UserEvent::CommandOk(gen) => app.on_command_done(gen == app.service_gen),
-                UserEvent::PageStarted => app.page.on_page_started(),
+                UserEvent::PageStarted => {
+                    // A new page knows nothing about keys fetched by the old one.
+                    app.page.on_page_started();
+                    app.forget_cloud_keys();
+                }
                 UserEvent::PageFinished => {
                     // The page posts get_state itself, which re-sends onInit.
                     if PageState::show_after_load(app.window.is_visible()) {
@@ -1075,6 +1191,11 @@ fn main() {
                     app.on_command_done(false);
                 }
                 UserEvent::ScanDone(scan, reply) => app.on_scan_done(scan, reply),
+                UserEvent::CloudDone(id, res) => app.on_cloud_done(id, res),
+                UserEvent::CloudExpire(gen) => {
+                    app.cloud_pending.expire(gen);
+                    log("cloud_keys_expired");
+                }
                 UserEvent::DebugShow => {
                     let rect = app.tray.as_ref().and_then(TrayIcon::rect);
                     app.show(rect, false);
