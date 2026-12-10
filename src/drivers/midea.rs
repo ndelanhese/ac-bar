@@ -83,7 +83,7 @@ fn cbc_encrypt(key: &[u8; 32], data: &[u8]) -> Vec<u8> {
     let c = aes256(key);
     let mut prev = Block::default();
     let mut out = Vec::with_capacity(data.len());
-    for chunk in data.chunks_exact(16) {
+    for chunk in data.as_chunks::<16>().0 {
         let mut b = Block::default();
         for ((o, x), p) in b.iter_mut().zip(chunk).zip(prev.iter()) {
             *o = x ^ p;
@@ -102,7 +102,7 @@ fn cbc_decrypt(key: &[u8; 32], data: &[u8]) -> Result<Vec<u8>, ErrorInfo> {
     let c = aes256(key);
     let mut prev = Block::default();
     let mut out = Vec::with_capacity(data.len());
-    for chunk in data.chunks_exact(16) {
+    for chunk in data.as_chunks::<16>().0 {
         let mut b = Block::default();
         b.copy_from_slice(chunk);
         c.decrypt_block(&mut b);
@@ -423,7 +423,7 @@ pub fn v2_encode(device_id: u64, frame: &[u8], timestamp: [u8; 8]) -> Vec<u8> {
     let mut enc = frame.to_vec();
     enc.resize(frame.len() + pad, pad as u8);
     let c = ecb128();
-    for chunk in enc.chunks_exact_mut(16) {
+    for chunk in enc.as_chunks_mut::<16>().0 {
         let mut b = Block::default();
         b.copy_from_slice(chunk);
         c.encrypt_block(&mut b);
@@ -461,7 +461,7 @@ pub fn v2_decode(packet: &[u8]) -> Result<Vec<u8>, ErrorInfo> {
     }
     let c = ecb128();
     let mut out = Vec::with_capacity(enc.len());
-    for chunk in enc.chunks_exact(16) {
+    for chunk in enc.as_chunks::<16>().0 {
         let mut b = Block::default();
         b.copy_from_slice(chunk);
         c.decrypt_block(&mut b);
