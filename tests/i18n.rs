@@ -1,0 +1,106 @@
+use ac_bar::i18n::{resolve, t, Locale};
+use ac_bar::model::ErrorCode;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+const EN: &str = include_str!("../locales/en.json");
+const PT: &str = include_str!("../locales/pt-BR.json");
+
+fn load(s: &str) -> BTreeMap<String, String> {
+    serde_json::from_str(s).expect("locale is a flat string map")
+}
+
+fn both() -> [(&'static str, BTreeMap<String, String>); 2] {
+    [("en", load(EN)), ("pt-BR", load(PT))]
+}
+
+fn placeholders(s: &str) -> BTreeSet<String> {
+    s.split('{')
+        .skip(1)
+        .filter_map(|p| p.split_once('}').map(|(n, _)| n.to_string()))
+        .collect()
+}
+
+#[test]
+fn embedded_locales_parse() {
+    for (_, m) in both() {
+        assert!(!m.is_empty());
+    }
+    // the runtime path must also work on every shipped locale
+    assert_eq!(t(&resolve("pt-BR"), "app.quit", &[]), "Sair");
+}
+
+#[test]
+fn locales_have_identical_key_sets() {
+    let [(_, en), (_, pt)] = both();
+    let a: BTreeSet<_> = en.keys().collect();
+    let b: BTreeSet<_> = pt.keys().collect();
+    assert_eq!(a, b, "keys differ: {:?}", a.symmetric_difference(&b));
+}
+
+#[test]
+fn placeholders_match_between_locales() {
+    let [(_, en), (_, pt)] = both();
+    for (k, v) in &en {
+        assert_eq!(placeholders(v), placeholders(&pt[k]), "placeholders differ for {k}");
+    }
+}
+
+#[test]
+fn every_value_is_non_empty() {
+    for (name, m) in both() {
+        for (k, v) in m {
+            assert!(!v.trim().is_empty(), "{name}: {k} is empty");
+        }
+    }
+}
+
+#[test]
+fn error_keys_cover_every_error_code() {
+    // exhaustive match: adding a variant breaks compilation here until listed
+    let all = |c: ErrorCode| match c {
+        ErrorCode::Unreachable | ErrorCode::Auth | ErrorCode::Remote | ErrorCode::SetupNeeded | ErrorCode::Io => c,
+    };
+    let variants = [
+        ErrorCode::Unreachable,
+        ErrorCode::Auth,
+        ErrorCode::Remote,
+        ErrorCode::SetupNeeded,
+        ErrorCode::Io,
+    ]
+    .map(all);
+    for c in variants {
+        let name = match serde_json::to_value(c).unwrap() {
+            Value::String(s) => s,
+            v => panic!("unexpected {v}"),
+        };
+        for (loc, m) in both() {
+            assert!(m.contains_key(&format!("error.{name}")), "{loc} lacks error.{name}");
+        }
+    }
+}
+
+#[test]
+fn resolve_falls_back() {
+    // [RF 5]
+    assert_eq!(resolve("pt-PT").tag(), "pt-BR");
+    assert_eq!(resolve("pt_BR").tag(), "pt-BR");
+    assert_eq!(resolve("pt-br").tag(), "pt-BR");
+    assert_eq!(resolve("fr-FR").tag(), "en");
+    assert_eq!(resolve("").tag(), "en");
+    assert_eq!(resolve("EN-us").tag(), "en");
+}
+
+#[test]
+fn missing_key_falls_back_to_en_then_key() {
+    // [RF 5]
+    let pt: Locale = resolve("pt-BR");
+    assert_eq!(t(&pt, "no.such.key", &[]), "no.such.key");
+    assert_eq!(t(&resolve("en"), "no.such.key", &[]), "no.such.key");
+}
+
+#[test]
+fn t_substitutes_params() {
+    assert_eq!(t(&resolve("en"), "tray.tooltip", &[("count", "2"), ("total", "3")]), "2 of 3 on");
+    assert_eq!(t(&resolve("pt-BR"), "tray.tooltip", &[("count", "2"), ("total", "3")]), "2 de 3 ligados");
+}

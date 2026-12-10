@@ -1,0 +1,2 @@
+# One entry per line: `<path relative to repo root>: <literal>`. `#` starts a comment.
+# Only technical constants belong here (ids, CSS classes, event names), never prose.
