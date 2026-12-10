@@ -2,6 +2,15 @@
 name = "ac-bar"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.92"
+description = "macOS menu bar app to control Midea (LAN) and Tuya-IR air conditioners from one popover"
+license = "MIT"
+repository = "https://github.com/ndelanhese/ac-bar"
+homepage = "https://github.com/ndelanhese/ac-bar"
+readme = "README.md"
+keywords = ["macos", "menu-bar", "air-conditioner", "midea", "tuya"]
+categories = ["gui", "network-programming"]
+publish = false
 
 [dependencies]
 dirs = "7"
