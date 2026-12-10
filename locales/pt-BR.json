@@ -31,7 +31,7 @@
   "status.setup_needed": "Configuração pendente",
   "status.retry": "Tentar de novo",
   "status.last_command_sent": "Controles infravermelhos não informam o estado. Aqui aparece o último comando enviado.",
-  "error.unreachable": "Não foi possível acessar este ar-condicionado. Confira sua conexão com a internet e se o aparelho está na tomada, depois tente de novo.",
+  "error.unreachable": "Não foi possível acessar este ar-condicionado. Confira sua conexão de rede e se o aparelho está na tomada, depois tente de novo.",
   "error.auth": "As credenciais foram recusadas. Confira-as nos Ajustes.",
   "error.remote": "O aparelho ou o serviço na nuvem dele retornou um erro. Tente de novo em instantes.",
   "error.setup_needed": "A configuração não foi concluída. Abra os Ajustes para adicionar seus ares-condicionados.",

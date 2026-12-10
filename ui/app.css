@@ -326,7 +326,8 @@ p, h1 { margin: 0; }
   background: var(--fill); color: var(--text);
 }
 .step-btn:hover { background: var(--fill-strong); }
-.step-btn:disabled { color: var(--text-2); background: transparent; }
+.step-btn[aria-disabled="true"] { color: var(--text-2); background: transparent; }
+.step-btn[aria-disabled="true"]:active { transform: none; }
 .temp {
   justify-self: center; display: grid; place-items: center;
   min-width: 3.2ch; padding: 0 var(--s2); border-radius: var(--r-control);

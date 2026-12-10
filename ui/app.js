@@ -15,7 +15,8 @@
     tpl: document.getElementById('card-tpl'),
   };
 
-  let hostViews = null; // null = still loading
+  let hostViews = null; // null = still loading; holds optimistic edits on top of host data
+  let confirmed = {}; // acId -> last view as sent by the host (rollback target on onError)
   let openId = null;
   const errors = {}; // acId -> ErrorInfo from onError (inline notice)
   const cards = new Map(); // acId -> card element
@@ -204,8 +205,9 @@
     const spin = q(card, '.temp');
     spin.setAttribute('aria-valuenow', String(s.temp_c));
     spin.setAttribute('aria-valuetext', temp);
-    q(card, '[data-step="-1"]').disabled = s.temp_c <= L.MIN_TEMP;
-    q(card, '[data-step="1"]').disabled = s.temp_c >= L.MAX_TEMP;
+    // aria-disabled (not disabled) so keyboard focus stays on the button at the bound.
+    q(card, '[data-step="-1"]').setAttribute('aria-disabled', String(s.temp_c <= L.MIN_TEMP));
+    q(card, '[data-step="1"]').setAttribute('aria-disabled', String(s.temp_c >= L.MAX_TEMP));
 
     card.querySelectorAll('.mode').forEach(function (b) {
       const on = b.dataset.mode === s.mode;
@@ -313,10 +315,15 @@
     },
     onState: function (views) {
       hostViews = Array.isArray(views) ? views : [];
+      confirmed = {};
+      hostViews.forEach(function (v) { confirmed[v.id] = JSON.stringify(v); });
       render();
     },
     onError: function (acId, err) {
       errors[acId] = err || {};
+      // The command was rejected: drop the optimistic edit and show the last host state again.
+      const i = hostViews ? hostViews.findIndex(function (v) { return v.id === acId; }) : -1;
+      if (i >= 0 && confirmed[acId]) hostViews[i] = JSON.parse(confirmed[acId]);
       render();
       announce(t(L.errorKey(err)));
     },
