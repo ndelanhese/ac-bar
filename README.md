@@ -157,7 +157,8 @@ Smart Life account that owns the blaster.
    reloads and the popover shows your ACs.
 
 You can come back to the setup screen at any time with the settings button. Secrets left
-blank keep their saved value.
+blank keep their saved value. To remove the Midea AC, clear every Midea field, including its room
+name, and save.
 
 The resulting `config.toml` looks like this (no secrets in it):
 
@@ -199,7 +200,9 @@ remote_id = "remote1"
 1. Copy `locales/en.json` to `locales/<tag>.json` (for example `locales/de.json`) and
    translate every value. Keep the keys and the `{placeholders}` as they are.
 2. Register the file in `src/i18n.rs` (the list of embedded locales).
-3. Run `cargo test`: it fails if a key is missing, a placeholder differs, or a value is empty.
+3. Add the tag to `scripts/bundle.sh`: the `CFBundleLocalizations` array and the `.lproj`
+   loop, so the macOS Local Network prompt is also shown in the new language.
+4. Run `cargo test`: it fails if a key is missing, a placeholder differs, or a value is empty.
 
 The app picks the locale from the macOS language order (full tag first, then the language
 prefix, then English).
@@ -231,7 +234,7 @@ each **Save** or **Load remotes** may ask once per Keychain item it needs.)
 | "Setup needed" on every AC, or a Keychain message in the setup screen | Keychain access was denied, or the login keychain is locked | Open Settings again and click **Save**, leaving the secret fields blank to keep the stored values (they show "Unknown"); click **Always Allow** when asked. If no prompt shows, unlock the login keychain, or open *Keychain Access*, search for `ac-bar`, delete the items, and save again with the token, key and Tuya credentials typed in. |
 | Midea shows "No response" | The phone app holds the only connection; wrong IP; the unit is off the network | Close the Midea app, check the IP (DHCP reservation), run `msmart-ng query <ip> --auto`. |
 | Midea shows "No response" only from the `.app` | macOS Local Network privacy | *System Settings > Privacy & Security > Local Network*: enable ac-bar. |
-| Midea "Setup needed" after saving | Token or key from another device or truncated | Re-run `msmart-ng discover <ip>` and paste the token (128 chars) and key (64 chars) again. |
+| Midea "credentials were rejected" | The token and key belong to another unit (a truncated or mistyped one is refused when you click **Save**), so the handshake fails | Re-run `msmart-ng discover <ip>` for this unit's IP and paste its token (128 chars) and key (64 chars) again. |
 | Tuya "credentials were rejected" | Wrong Access ID/Secret, or the project lost API authorization | Copy both again from the project's Overview; check the API services in step 2.3. |
 | Load remotes returns nothing or an error, and the credentials are right | **Region mismatch**: the project data center or the region chosen in setup differs from the Smart Life account's | Choose the account's data center in the setup screen; in the Tuya project, link the app account in that same data center. |
 | Load remotes finds no remotes | The AC remotes were not added under the blaster in Smart Life, or the hub ID is wrong | Add the remotes in Smart Life first; copy the blaster's Device ID again. |

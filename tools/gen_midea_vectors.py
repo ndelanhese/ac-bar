@@ -1,8 +1,10 @@
 """Generate Midea LAN V3 test vectors from msmart-ng (the reference implementation).
 
 Regenerate (from the repo root):
-    python3 -m venv tools/.venv && tools/.venv/bin/pip install msmart-ng
+    python3 -m venv tools/.venv && tools/.venv/bin/pip install msmart-ng==2026.11.1
     tools/.venv/bin/python tools/gen_midea_vectors.py > tests/fixtures/midea_vectors.json
+The committed vectors were generated with msmart-ng 2026.11.1; a newer release may change the
+bytes, so keep the pin unless you mean to re-baseline.
 
 Deterministic: dummy token/key/ids only (never real credentials). msmart-ng randomness is pinned:
   - V3 padding: `msmart.lan.get_random_bytes` patched to return zero bytes.
