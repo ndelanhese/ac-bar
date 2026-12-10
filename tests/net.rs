@@ -376,12 +376,18 @@ fn issuer_common_name_strips_control_chars_and_caps_length() {
         [&[tag, body.len() as u8][..], body].concat()
     }
     let cert = |cn: &[u8]| {
-        let atv = tlv(0x30, &[tlv(0x06, &[0x55, 0x04, 0x03]), tlv(0x0C, cn)].concat());
+        let atv = tlv(
+            0x30,
+            &[tlv(0x06, &[0x55, 0x04, 0x03]), tlv(0x0C, cn)].concat(),
+        );
         let issuer = tlv(0x30, &tlv(0x31, &atv));
         let tbs = tlv(0x30, &[tlv(0x02, &[1]), tlv(0x30, &[]), issuer].concat());
         tlv(0x30, &tbs)
     };
-    assert_eq!(net::issuer_common_name(&cert(b"Corp CA")).as_deref(), Some("Corp CA"));
+    assert_eq!(
+        net::issuer_common_name(&cert(b"Corp CA")).as_deref(),
+        Some("Corp CA")
+    );
     let evil = net::issuer_common_name(&cert(b"Evil\x1b[2J\x1b]0;x\x07CA\r\n")).unwrap();
     assert!(!evil.chars().any(char::is_control), "{evil:?}");
     assert_eq!(evil, "Evil[2J]0;xCA");

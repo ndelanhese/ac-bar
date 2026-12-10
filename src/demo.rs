@@ -83,7 +83,11 @@ pub fn remotes() -> Vec<crate::setup::RemoteOut> {
         id: id.into(),
         name: name.into(),
     };
-    vec![r("demo-bedroom", "Philco AC"), r("demo-garage", "Samsung AC"), r("demo-tv", "TV")]
+    vec![
+        r("demo-bedroom", "Philco AC"),
+        r("demo-garage", "Samsung AC"),
+        r("demo-tv", "TV"),
+    ]
 }
 
 pub fn service() -> Service {
@@ -116,7 +120,9 @@ pub fn service() -> Service {
                     temp_c: 22,
                     mode: Mode::Cool,
                     fan: FanSpeed::Low,
-                    source: Source::LastSent { at_unix: now_unix() - 600 },
+                    source: Source::LastSent {
+                        at_unix: now_unix() - 600,
+                    },
                 },
                 false,
             ),

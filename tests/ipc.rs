@@ -4,8 +4,14 @@ use serde_json::json;
 
 #[test]
 fn ipc_parses_all_message_kinds() {
-    assert_eq!(ipc::parse(r#"{"type":"get_state"}"#).unwrap(), IpcMsg::GetState);
-    assert_eq!(ipc::parse(r#"{"type":"setup_get"}"#).unwrap(), IpcMsg::SetupGet);
+    assert_eq!(
+        ipc::parse(r#"{"type":"get_state"}"#).unwrap(),
+        IpcMsg::GetState
+    );
+    assert_eq!(
+        ipc::parse(r#"{"type":"setup_get"}"#).unwrap(),
+        IpcMsg::SetupGet
+    );
     assert_eq!(ipc::parse(r#"{"type":"hide"}"#).unwrap(), IpcMsg::Hide);
     assert_eq!(
         ipc::parse(r#"{"type":"resize","height":412}"#).unwrap(),
@@ -67,7 +73,10 @@ fn ipc_ignores_oversized_message() {
     let err = ipc::parse(&big).unwrap_err();
     assert_eq!(err.detail.as_deref(), Some("ipc_too_large"));
     // just under the cap still parses
-    let ok = format!(r#"{{"type":"get_state","_":"{}"}}"#, "x".repeat(MAX_MESSAGE_LEN - 40));
+    let ok = format!(
+        r#"{{"type":"get_state","_":"{}"}}"#,
+        "x".repeat(MAX_MESSAGE_LEN - 40)
+    );
     assert!(ok.len() <= MAX_MESSAGE_LEN);
     assert_eq!(ipc::parse(&ok).unwrap(), IpcMsg::GetState);
 }
@@ -75,17 +84,29 @@ fn ipc_ignores_oversized_message() {
 #[test]
 fn js_call_builder_escapes_line_separators_and_quotes() {
     let evil = "a\"b'c</script>\u{2028}d\u{2029}e\\f";
-    let js = js_call("onError", &[json!(evil), json!({"code": "remote", "detail": evil})]);
-    assert!(js.starts_with("window.acbar&&window.acbar.onError("), "{js}");
+    let js = js_call(
+        "onError",
+        &[json!(evil), json!({"code": "remote", "detail": evil})],
+    );
+    assert!(
+        js.starts_with("window.acbar&&window.acbar.onError("),
+        "{js}"
+    );
     assert!(js.ends_with(");"), "{js}");
-    assert!(!js.contains('\u{2028}') && !js.contains('\u{2029}'), "raw line separators: {js}");
+    assert!(
+        !js.contains('\u{2028}') && !js.contains('\u{2029}'),
+        "raw line separators: {js}"
+    );
     assert!(js.contains("\\u2028") && js.contains("\\u2029"));
     // the argument list is still valid JSON once wrapped in brackets
     let inner = &js["window.acbar&&window.acbar.onError(".len()..js.len() - 2];
     let back: serde_json::Value = serde_json::from_str(&format!("[{inner}]")).unwrap();
     assert_eq!(back[0], json!(evil));
     assert_eq!(back[1]["detail"], json!(evil));
-    assert_eq!(js_call("onShow", &[]), "window.acbar&&window.acbar.onShow();");
+    assert_eq!(
+        js_call("onShow", &[]),
+        "window.acbar&&window.acbar.onShow();"
+    );
 }
 
 const SAVE: &str = r#"{"type":"setup_save","tuya_base_url":"https://openapi.tuyaus.com",
@@ -144,17 +165,31 @@ fn ipc_rejects_bad_setup_payloads() {
 fn ipc_setup_messages_get_a_larger_cap_only() {
     // A setup message between the two caps parses...
     let pad = "x".repeat(MAX_MESSAGE_LEN);
-    let save = format!(r#"{{"type":"setup_save","tuya_base_url":"u","tuya":[{{"name":"{pad}","hub_id":"h","remote_id":"r"}}]}}"#);
+    let save = format!(
+        r#"{{"type":"setup_save","tuya_base_url":"u","tuya":[{{"name":"{pad}","hub_id":"h","remote_id":"r"}}]}}"#
+    );
     assert!(save.len() > MAX_MESSAGE_LEN && save.len() < MAX_SETUP_MESSAGE_LEN);
     assert!(matches!(ipc::parse(&save), Ok(IpcMsg::SetupSave(_))));
     // ...but any other message that size is still rejected.
     let cmd = format!(r#"{{"type":"command","ac":"{pad}","cmd":{{"set_power":true}}}}"#);
-    assert_eq!(ipc::parse(&cmd).unwrap_err().detail.as_deref(), Some("ipc_too_large"));
+    assert_eq!(
+        ipc::parse(&cmd).unwrap_err().detail.as_deref(),
+        Some("ipc_too_large")
+    );
     let get = format!(r#"{{"type":"setup_get","_":"{pad}"}}"#);
-    assert_eq!(ipc::parse(&get).unwrap_err().detail.as_deref(), Some("ipc_too_large"));
+    assert_eq!(
+        ipc::parse(&get).unwrap_err().detail.as_deref(),
+        Some("ipc_too_large")
+    );
     // And nothing passes the hard cap, setup included.
-    let huge = format!(r#"{{"type":"setup_save","tuya_base_url":"{}"}}"#, "x".repeat(MAX_SETUP_MESSAGE_LEN));
-    assert_eq!(ipc::parse(&huge).unwrap_err().detail.as_deref(), Some("ipc_too_large"));
+    let huge = format!(
+        r#"{{"type":"setup_save","tuya_base_url":"{}"}}"#,
+        "x".repeat(MAX_SETUP_MESSAGE_LEN)
+    );
+    assert_eq!(
+        ipc::parse(&huge).unwrap_err().detail.as_deref(),
+        Some("ipc_too_large")
+    );
 }
 
 #[test]

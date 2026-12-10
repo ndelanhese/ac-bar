@@ -1,4 +1,7 @@
-use ac_bar::popover::{clamp_height, locate_tray, position_under, FALLBACK_SCREEN, Rect, Size, EDGE, GAP, MAX_HEIGHT, MIN_HEIGHT, WIDTH};
+use ac_bar::popover::{
+    clamp_height, locate_tray, position_under, Rect, Size, EDGE, FALLBACK_SCREEN, GAP, MAX_HEIGHT,
+    MIN_HEIGHT, WIDTH,
+};
 
 const WIN: Size = Size { w: WIDTH, h: 300.0 };
 
@@ -7,7 +10,12 @@ fn screen(x: f64, y: f64, w: f64, h: f64) -> Rect {
 }
 
 fn tray(x: f64, y: f64) -> Rect {
-    Rect { x, y, w: 30.0, h: 24.0 }
+    Rect {
+        x,
+        y,
+        w: 30.0,
+        h: 24.0,
+    }
 }
 
 // [RF 4]
@@ -64,12 +72,41 @@ fn resize_height_is_clamped() {
 
 // [RF 4] Picking the tray's display with mixed DPI. Frames are in points; the tray rect is in
 // physical pixels of its own display.
-const MAIN_2X: (Rect, f64) = (Rect { x: 0.0, y: 0.0, w: 1512.0, h: 982.0 }, 2.0);
-const EXT_1X: (Rect, f64) = (Rect { x: 1512.0, y: 0.0, w: 1920.0, h: 1080.0 }, 1.0);
-const LEFT_1X: (Rect, f64) = (Rect { x: -1920.0, y: -200.0, w: 1920.0, h: 1080.0 }, 1.0);
+const MAIN_2X: (Rect, f64) = (
+    Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 1512.0,
+        h: 982.0,
+    },
+    2.0,
+);
+const EXT_1X: (Rect, f64) = (
+    Rect {
+        x: 1512.0,
+        y: 0.0,
+        w: 1920.0,
+        h: 1080.0,
+    },
+    1.0,
+);
+const LEFT_1X: (Rect, f64) = (
+    Rect {
+        x: -1920.0,
+        y: -200.0,
+        w: 1920.0,
+        h: 1080.0,
+    },
+    1.0,
+);
 
 fn px(x: f64, y: f64) -> Rect {
-    Rect { x, y, w: 30.0, h: 24.0 }
+    Rect {
+        x,
+        y,
+        w: 30.0,
+        h: 24.0,
+    }
 }
 
 #[test]
@@ -84,7 +121,15 @@ fn locate_tray_uses_cursor_for_mixed_dpi() {
     // same rect, cursor on the main display: converted with scale 2
     let (tray, screen) = locate_tray(px(2000.0, 0.0), &mons, Some((1005.0, 5.0)));
     assert_eq!(screen, MAIN_2X.0);
-    assert_eq!(tray, Rect { x: 1000.0, y: 0.0, w: 15.0, h: 12.0 });
+    assert_eq!(
+        tray,
+        Rect {
+            x: 1000.0,
+            y: 0.0,
+            w: 15.0,
+            h: 12.0
+        }
+    );
 }
 
 #[test]
@@ -95,7 +140,10 @@ fn locate_tray_without_cursor_uses_each_displays_own_scale() {
     assert_eq!(screen, EXT_1X.0);
     assert_eq!(tray, px(3300.0, 0.0));
     // a cursor outside every display is ignored, same result
-    assert_eq!(locate_tray(px(3300.0, 0.0), &mons, Some((-9999.0, -9999.0))).1, EXT_1X.0);
+    assert_eq!(
+        locate_tray(px(3300.0, 0.0), &mons, Some((-9999.0, -9999.0))).1,
+        EXT_1X.0
+    );
     // truly ambiguous without a cursor (both conversions land inside): first listed wins
     assert_eq!(locate_tray(px(2000.0, 0.0), &mons, None).1, MAIN_2X.0);
 }
@@ -118,7 +166,12 @@ fn locate_tray_handles_negative_origin_and_degenerate_input() {
     let (tray, screen) = locate_tray(px(100.0, 0.0), &[], None);
     assert_eq!(screen, FALLBACK_SCREEN);
     assert_eq!(tray, px(100.0, 0.0));
-    let nan = Rect { x: f64::NAN, y: 0.0, w: 30.0, h: 24.0 };
+    let nan = Rect {
+        x: f64::NAN,
+        y: 0.0,
+        w: 30.0,
+        h: 24.0,
+    };
     let (_, screen) = locate_tray(nan, &[(MAIN_2X.0, f64::NAN)], Some((f64::NAN, 0.0)));
     assert_eq!(screen, MAIN_2X.0);
 }
@@ -128,7 +181,11 @@ fn a_new_page_forgets_what_the_old_one_was_told() {
     // After a web content process crash the page reloads: onInit must be sent again (the page
     // asks with get_state), the surface re-synced, and the setup view is gone.
     use ac_bar::popover::PageState;
-    let mut p = PageState { init_sent: true, solid_sent: Some(true), setup_open: true };
+    let mut p = PageState {
+        init_sent: true,
+        solid_sent: Some(true),
+        setup_open: true,
+    };
     p.on_page_started();
     assert_eq!(p, PageState::default());
     assert!(!p.init_sent && p.solid_sent.is_none() && !p.setup_open);
@@ -144,7 +201,10 @@ fn cached_push_waits_for_every_command_and_an_in_flight_snapshot() {
     let mut g = CachedPush::default();
     g.command_started();
     g.command_started();
-    assert!(!g.command_finished(true, false), "another command is still in flight");
+    assert!(
+        !g.command_finished(true, false),
+        "another command is still in flight"
+    );
     assert!(g.command_finished(true, false), "last one done: push once");
     assert!(!g.snapshot_landed(), "already pushed");
     // A failure alone changes nothing to push; after an earlier Ok it still pushes when idle.
@@ -153,7 +213,10 @@ fn cached_push_waits_for_every_command_and_an_in_flight_snapshot() {
     g.command_started();
     g.command_started();
     assert!(!g.command_finished(true, false));
-    assert!(g.command_finished(false, false), "the Ok is due once the failed one is done");
+    assert!(
+        g.command_finished(false, false),
+        "the Ok is due once the failed one is done"
+    );
     // An in-flight snapshot defers the push until it lands.
     g.command_started();
     assert!(!g.command_finished(true, true));

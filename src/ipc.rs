@@ -15,10 +15,15 @@ pub const MAX_SETUP_MESSAGE_LEN: usize = 16 * 1024;
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum IpcMsg {
     GetState,
-    Command { ac: String, cmd: Command },
+    Command {
+        ac: String,
+        cmd: Command,
+    },
     Hide,
     /// Natural content height of the popover, in CSS pixels.
-    Resize { height: f64 },
+    Resize {
+        height: f64,
+    },
     /// Setup screen opened: reply `onSetup` (non-secret config + per-secret set/unset/unknown).
     SetupGet,
     /// Setup screen left: stop re-sending `onSetup` after service builds.

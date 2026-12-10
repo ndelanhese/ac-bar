@@ -30,10 +30,9 @@ fn driver(base: &str, dir: &tempfile::TempDir) -> (TuyaIrDriver, Arc<StateStore>
         access_secret: "secret".into(),
         base_url: base.into(),
     };
-    let d =
-        TuyaIrDriver::new(creds, "hub1".into(), "rem1".into(), store.clone())
-            .with_clock(|| NOW)
-            .with_http_client(ac_bar::net::client_builder().no_proxy().build().unwrap());
+    let d = TuyaIrDriver::new(creds, "hub1".into(), "rem1".into(), store.clone())
+        .with_clock(|| NOW)
+        .with_http_client(ac_bar::net::client_builder().no_proxy().build().unwrap());
     (d, store)
 }
 
@@ -349,7 +348,11 @@ async fn concurrent_expired_token_refreshes_once() {
 #[tokio::test]
 async fn unreachable_cloud_carries_a_hint_token() {
     // [RF 6] Transport failures carry a stable token (here: nobody listening on the port).
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
     let dir = tempfile::tempdir().unwrap();
     let (d, _) = driver(&format!("http://127.0.0.1:{port}"), &dir);
     let e = d.send(Command::SetPower(true)).await.unwrap_err();
@@ -364,7 +367,11 @@ async fn every_request_builds_a_fresh_http_client() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let server = MockServer::start().await;
     mount_token(&server).await;
-    Mock::given(method("POST")).and(path(CMD_PATH)).respond_with(api_ok()).mount(&server).await;
+    Mock::given(method("POST"))
+        .and(path(CMD_PATH))
+        .respond_with(api_ok())
+        .mount(&server)
+        .await;
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(StateStore::load(&dir.path().join("state.json")).unwrap());
     let creds = TuyaCreds {
@@ -374,13 +381,18 @@ async fn every_request_builds_a_fresh_http_client() {
     };
     let built = Arc::new(AtomicUsize::new(0));
     let b = built.clone();
-    let d = TuyaIrDriver::new(creds, "hub1".into(), "rem1".into(), store).with_http_factory(move || {
-        b.fetch_add(1, Ordering::SeqCst);
-        ac_bar::net::client_builder().no_proxy().build().unwrap()
-    });
+    let d = TuyaIrDriver::new(creds, "hub1".into(), "rem1".into(), store).with_http_factory(
+        move || {
+            b.fetch_add(1, Ordering::SeqCst);
+            ac_bar::net::client_builder().no_proxy().build().unwrap()
+        },
+    );
     d.send(Command::SetPower(true)).await.unwrap(); // token fetch + command
     d.send(Command::SetPower(false)).await.unwrap(); // command (token cached)
-    assert_eq!(count(&server, "/v1.0/token").await + count(&server, CMD_PATH).await, 3);
+    assert_eq!(
+        count(&server, "/v1.0/token").await + count(&server, CMD_PATH).await,
+        3
+    );
     assert_eq!(built.load(Ordering::SeqCst), 3, "one client per request");
 }
 
@@ -389,24 +401,39 @@ async fn request_time_invalid_maps_to_clock_skew() {
     // Tuya global error 1013 "request time is invalid": the Mac's clock is off. Not an
     // auth failure (the credentials are fine) and the UI hints at the date and time.
     let skew = || {
-        ResponseTemplate::new(200)
-            .set_body_json(json!({"success": false, "code": 1013, "msg": "request time is invalid", "t": 1}))
+        ResponseTemplate::new(200).set_body_json(
+            json!({"success": false, "code": 1013, "msg": "request time is invalid", "t": 1}),
+        )
     };
     // On the token request (where a skewed clock fails first) ...
     let server = MockServer::start().await;
-    Mock::given(method("GET")).and(path("/v1.0/token")).respond_with(skew()).mount(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/v1.0/token"))
+        .respond_with(skew())
+        .mount(&server)
+        .await;
     let dir = tempfile::tempdir().unwrap();
     let (d, _) = driver(&server.uri(), &dir);
     let e = d.send(Command::SetPower(true)).await.unwrap_err();
-    assert_eq!((e.code, e.detail.as_deref()), (ErrorCode::Remote, Some("clock_skew")));
+    assert_eq!(
+        (e.code, e.detail.as_deref()),
+        (ErrorCode::Remote, Some("clock_skew"))
+    );
     // ... and on a business call.
     let server = MockServer::start().await;
     mount_token(&server).await;
-    Mock::given(method("POST")).and(path(CMD_PATH)).respond_with(skew()).mount(&server).await;
+    Mock::given(method("POST"))
+        .and(path(CMD_PATH))
+        .respond_with(skew())
+        .mount(&server)
+        .await;
     let dir = tempfile::tempdir().unwrap();
     let (d, _) = driver(&server.uri(), &dir);
     let e = d.send(Command::SetPower(true)).await.unwrap_err();
-    assert_eq!((e.code, e.detail.as_deref()), (ErrorCode::Remote, Some("clock_skew")));
+    assert_eq!(
+        (e.code, e.detail.as_deref()),
+        (ErrorCode::Remote, Some("clock_skew"))
+    );
 }
 
 #[test]

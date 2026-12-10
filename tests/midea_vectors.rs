@@ -319,7 +319,10 @@ fn lan_ifaces() -> Vec<Iface> {
         point_to_point,
         up: true,
     };
-    vec![i("utun3", 30, "192.168.200.2", 16, true), i("en0", 7, "192.168.1.10", 24, false)]
+    vec![
+        i("utun3", 30, "192.168.200.2", 16, true),
+        i("en0", 7, "192.168.1.10", 24, false),
+    ]
 }
 
 static BOUND: Mutex<Vec<(SocketAddr, Option<u32>)>> = Mutex::new(Vec::new());
@@ -346,12 +349,24 @@ async fn midea_binds_to_interface_when_available() {
         .get()
         .await
         .unwrap_err();
-    assert_eq!((e.code, e.detail.as_deref()), (ErrorCode::Unreachable, Some("connection_refused")));
+    assert_eq!(
+        (e.code, e.detail.as_deref()),
+        (ErrorCode::Unreachable, Some("connection_refused"))
+    );
     // A host on no physical subnet: default route (unbound).
-    let _ = lan_driver("10.9.9.9").with_net(lan_ifaces, refusing_connector).get().await;
+    let _ = lan_driver("10.9.9.9")
+        .with_net(lan_ifaces, refusing_connector)
+        .get()
+        .await;
     let got = BOUND.lock().unwrap().clone();
-    assert!(got.contains(&("192.168.1.50:6444".parse().unwrap(), Some(7))), "{got:?}");
-    assert!(got.contains(&("10.9.9.9:6444".parse().unwrap(), None)), "{got:?}");
+    assert!(
+        got.contains(&("192.168.1.50:6444".parse().unwrap(), Some(7))),
+        "{got:?}"
+    );
+    assert!(
+        got.contains(&("10.9.9.9:6444".parse().unwrap(), None)),
+        "{got:?}"
+    );
 }
 
 fn hanging_connector(_: SocketAddr, _: Option<u32>) -> ConnectFuture {
@@ -366,7 +381,10 @@ async fn connect_that_never_completes_is_connect_timeout_within_budget() {
         .get()
         .await
         .unwrap_err();
-    assert_eq!((e.code, e.detail.as_deref()), (ErrorCode::Unreachable, Some("connect_timeout")));
+    assert_eq!(
+        (e.code, e.detail.as_deref()),
+        (ErrorCode::Unreachable, Some("connect_timeout"))
+    );
     assert!(t.elapsed() < Duration::from_millis(3500));
 }
 
@@ -380,9 +398,16 @@ async fn silent_peer_after_connect_is_plain_timeout_and_refused_is_classified() 
         drop(s);
     });
     // Connected, then silent: not a network-path problem, so no VPN hint token.
-    assert_eq!(driver(port).get().await.unwrap_err().detail.as_deref(), Some("timeout"));
+    assert_eq!(
+        driver(port).get().await.unwrap_err().detail.as_deref(),
+        Some("timeout")
+    );
 
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
     assert_eq!(
         driver(port).get().await.unwrap_err().detail.as_deref(),
         Some("connection_refused")

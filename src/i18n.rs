@@ -47,9 +47,9 @@ pub fn resolve(tag: &str) -> Locale {
         .iter()
         .find(|(t, _)| t.to_ascii_lowercase() == norm)
         .or_else(|| {
-            LOCALES
-                .iter()
-                .find(|(t, _)| !lang.is_empty() && t.to_ascii_lowercase().split('-').next() == Some(lang))
+            LOCALES.iter().find(|(t, _)| {
+                !lang.is_empty() && t.to_ascii_lowercase().split('-').next() == Some(lang)
+            })
         });
     Locale(found.map_or(LOCALES[0].0, |(t, _)| t))
 }
@@ -91,7 +91,12 @@ fn substitute(template: &str, params: &[(&str, &str)]) -> String {
         let after = &rest[open + 1..];
         match after.find('}').map(|c| (&after[..c], c)) {
             Some((name, close)) if params.iter().any(|(n, _)| *n == name) => {
-                out.push_str(params.iter().find(|(n, _)| *n == name).map_or("", |(_, v)| v));
+                out.push_str(
+                    params
+                        .iter()
+                        .find(|(n, _)| *n == name)
+                        .map_or("", |(_, v)| v),
+                );
                 rest = &after[close + 1..];
             }
             _ => {
@@ -123,16 +128,27 @@ mod tests {
     #[test]
     fn lookup_prefers_locale_then_fallback() {
         let a = Dict::from([("k".to_string(), "pt".to_string())]);
-        let b = Dict::from([("k".to_string(), "en".to_string()), ("only_en".to_string(), "x".to_string())]);
+        let b = Dict::from([
+            ("k".to_string(), "en".to_string()),
+            ("only_en".to_string(), "x".to_string()),
+        ]);
         assert_eq!(lookup(&[&a, &b], "k"), Some("pt"));
         assert_eq!(lookup(&[&a, &b], "only_en"), Some("x"));
         assert_eq!(lookup(&[&a, &b], "none"), None);
     }
 
     fn dicts2() -> Vec<Dict> {
-        let d = |kv: &[(&str, &str)]| kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Dict>();
+        let d = |kv: &[(&str, &str)]| {
+            kv.iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect::<Dict>()
+        };
         vec![
-            d(&[("both", "en {a}"), ("only_en", "only en"), ("sw", "{a}-{b}")]),
+            d(&[
+                ("both", "en {a}"),
+                ("only_en", "only en"),
+                ("sw", "{a}-{b}"),
+            ]),
             d(&[("both", "pt {a}")]),
         ]
     }

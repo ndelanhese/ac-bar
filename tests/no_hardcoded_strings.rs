@@ -26,7 +26,13 @@ const SINKS: &[&str] = &[
     "MessageDialog::new(",
 ];
 
-const TEXT_PROPS: &[&str] = &["textContent", "innerText", "innerHTML", "placeholder", "title"];
+const TEXT_PROPS: &[&str] = &[
+    "textContent",
+    "innerText",
+    "innerHTML",
+    "placeholder",
+    "title",
+];
 const TEXT_ATTRS: &[&str] = &["aria-label", "title", "placeholder"];
 
 /// Reads a quoted literal starting at `s[0]` (a quote char); returns (contents, rest).
@@ -53,7 +59,9 @@ pub fn scan_js(src: &str) -> Vec<String> {
         while let Some(i) = rest.find(prop) {
             let after = rest[i + prop.len()..].trim_start();
             rest = &rest[i + prop.len()..];
-            let Some(v) = after.strip_prefix('=') else { continue };
+            let Some(v) = after.strip_prefix('=') else {
+                continue;
+            };
             if v.starts_with('=') {
                 continue;
             }
@@ -67,11 +75,15 @@ pub fn scan_js(src: &str) -> Vec<String> {
     let mut rest = src;
     while let Some(i) = rest.find("setAttribute(") {
         rest = &rest[i + "setAttribute(".len()..];
-        let Some((name, after)) = read_literal(rest.trim_start()) else { continue };
+        let Some((name, after)) = read_literal(rest.trim_start()) else {
+            continue;
+        };
         if !TEXT_ATTRS.contains(&name) {
             continue;
         }
-        let Some(v) = after.trim_start().strip_prefix(',') else { continue };
+        let Some(v) = after.trim_start().strip_prefix(',') else {
+            continue;
+        };
         if let Some((lit, _)) = read_literal(v.trim_start()) {
             if !lit.is_empty() {
                 out.push(lit.to_string());
@@ -207,7 +219,11 @@ fn files(dir: &Path, exts: &[&str], recursive: bool, out: &mut Vec<PathBuf>) {
             if recursive {
                 files(&p, exts, recursive, out);
             }
-        } else if p.extension().and_then(|x| x.to_str()).is_some_and(|x| exts.contains(&x)) {
+        } else if p
+            .extension()
+            .and_then(|x| x.to_str())
+            .is_some_and(|x| exts.contains(&x))
+        {
             out.push(p);
         }
     }
@@ -233,7 +249,11 @@ fn no_hardcoded_user_visible_strings() {
     files(&root.join("ui"), &["html", "js"], false, &mut paths);
     let mut bad = vec![];
     for p in paths {
-        let rel = p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+        let rel = p
+            .strip_prefix(root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
         let src = fs::read_to_string(&p).unwrap();
         let found = match p.extension().and_then(|x| x.to_str()) {
             Some("rs") => scan_rust(&src),
@@ -246,7 +266,11 @@ fn no_hardcoded_user_visible_strings() {
             }
         }
     }
-    assert!(bad.is_empty(), "hard-coded user-visible strings (use locales/*.json):\n{}", bad.join("\n"));
+    assert!(
+        bad.is_empty(),
+        "hard-coded user-visible strings (use locales/*.json):\n{}",
+        bad.join("\n")
+    );
 }
 
 #[test]
@@ -260,13 +284,22 @@ fn scanner_flags_bad_and_passes_good() {
     assert!(scan_js("if (x.title === 'a') {} b.setAttribute('data-id', 'x');").is_empty());
     // HTML
     assert_eq!(scan_html("<div><p>Hello</p></div>"), ["Hello"]);
-    assert_eq!(scan_html("<button aria-label=\"Close\"></button>"), ["Close"]);
+    assert_eq!(
+        scan_html("<button aria-label=\"Close\"></button>"),
+        ["Close"]
+    );
     assert_eq!(scan_html("<input placeholder=\"Name\">"), ["Name"]);
     assert!(scan_html("<p data-i18n=\"a\">Hello <b>x</b></p>\n").is_empty());
     assert!(scan_html("<button data-i18n-aria-label=\"a\" aria-label=\"\"></button>").is_empty());
-    assert!(scan_html("<title>x</title><style>a{}</style><script>var a='Hi';</script><!-- c --><br>\n").is_empty());
+    assert!(scan_html(
+        "<title>x</title><style>a{}</style><script>var a='Hi';</script><!-- c --><br>\n"
+    )
+    .is_empty());
     // Rust
-    assert_eq!(scan_rust("let m = MenuItem::new(\"Quit\", true, None);"), ["Quit"]);
+    assert_eq!(
+        scan_rust("let m = MenuItem::new(\"Quit\", true, None);"),
+        ["Quit"]
+    );
     assert_eq!(scan_rust("tray.set_tooltip(Some(\"Hi\"));"), ["Hi"]);
     assert!(scan_rust("tray.set_tooltip(Some(t(&l, \"tray.tooltip\", &[])));").is_empty());
     assert!(scan_rust("tracing::info!(\"started\"); // MenuItem::new(\"x\")").is_empty());
@@ -276,6 +309,13 @@ fn scanner_flags_bad_and_passes_good() {
 fn allowlist_parses_comments_and_entries() {
     let dir = tempfile::tempdir().unwrap();
     fs::create_dir(dir.path().join("tests")).unwrap();
-    fs::write(dir.path().join("tests/i18n_allowlist.txt"), "# c\n\nui/a.js: foo\n").unwrap();
-    assert_eq!(allowlist(dir.path()), [("ui/a.js".to_string(), "foo".to_string())]);
+    fs::write(
+        dir.path().join("tests/i18n_allowlist.txt"),
+        "# c\n\nui/a.js: foo\n",
+    )
+    .unwrap();
+    assert_eq!(
+        allowlist(dir.path()),
+        [("ui/a.js".to_string(), "foo".to_string())]
+    );
 }

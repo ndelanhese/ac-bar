@@ -42,7 +42,11 @@ fn locales_have_identical_key_sets() {
 fn placeholders_match_between_locales() {
     let [(_, en), (_, pt)] = both();
     for (k, v) in &en {
-        assert_eq!(placeholders(v), placeholders(&pt[k]), "placeholders differ for {k}");
+        assert_eq!(
+            placeholders(v),
+            placeholders(&pt[k]),
+            "placeholders differ for {k}"
+        );
     }
 }
 
@@ -59,7 +63,12 @@ fn every_value_is_non_empty() {
 fn error_keys_cover_every_error_code() {
     // exhaustive match: adding a variant breaks compilation here until listed
     let all = |c: ErrorCode| match c {
-        ErrorCode::Unreachable | ErrorCode::Auth | ErrorCode::Remote | ErrorCode::SetupNeeded | ErrorCode::Io | ErrorCode::Invalid => c,
+        ErrorCode::Unreachable
+        | ErrorCode::Auth
+        | ErrorCode::Remote
+        | ErrorCode::SetupNeeded
+        | ErrorCode::Io
+        | ErrorCode::Invalid => c,
     };
     let variants = [
         ErrorCode::Unreachable,
@@ -76,7 +85,10 @@ fn error_keys_cover_every_error_code() {
             v => panic!("unexpected {v}"),
         };
         for (loc, m) in both() {
-            assert!(m.contains_key(&format!("error.{name}")), "{loc} lacks error.{name}");
+            assert!(
+                m.contains_key(&format!("error.{name}")),
+                "{loc} lacks error.{name}"
+            );
         }
     }
 }
@@ -102,15 +114,37 @@ fn missing_key_falls_back_to_en_then_key() {
 
 #[test]
 fn t_substitutes_params() {
-    assert_eq!(t(&resolve("en"), "tray.tooltip_other", &[("count", "2"), ("total", "3")]), "2 of 3 on");
-    assert_eq!(t(&resolve("pt-BR"), "tray.tooltip_other", &[("count", "2"), ("total", "3")]), "2 de 3 ligados");
+    assert_eq!(
+        t(
+            &resolve("en"),
+            "tray.tooltip_other",
+            &[("count", "2"), ("total", "3")]
+        ),
+        "2 of 3 on"
+    );
+    assert_eq!(
+        t(
+            &resolve("pt-BR"),
+            "tray.tooltip_other",
+            &[("count", "2"), ("total", "3")]
+        ),
+        "2 de 3 ligados"
+    );
 }
 
 #[test]
 fn param_values_are_emitted_literally() {
-    let out = t(&resolve("en"), "tray.tooltip_other", &[("count", "{total}"), ("total", "3")]);
+    let out = t(
+        &resolve("en"),
+        "tray.tooltip_other",
+        &[("count", "{total}"), ("total", "3")],
+    );
     assert_eq!(out, "{total} of 3 on");
-    let out = t(&resolve("en"), "tray.tooltip_other", &[("total", "3"), ("count", "{total}")]);
+    let out = t(
+        &resolve("en"),
+        "tray.tooltip_other",
+        &[("total", "3"), ("count", "{total}")],
+    );
     assert_eq!(out, "{total} of 3 on");
 }
 
@@ -118,9 +152,15 @@ fn param_values_are_emitted_literally() {
 fn tray_tooltip_has_singular_form_in_every_locale() {
     let p = [("count", "1"), ("total", "3")];
     assert_eq!(t(&resolve("en"), "tray.tooltip_one", &p), "1 of 3 on");
-    assert_eq!(t(&resolve("pt-BR"), "tray.tooltip_one", &p), "1 de 3 ligado");
+    assert_eq!(
+        t(&resolve("pt-BR"), "tray.tooltip_one", &p),
+        "1 de 3 ligado"
+    );
     for (name, m) in both() {
-        assert!(m.contains_key("tray.tooltip_one"), "{name} lacks tray.tooltip_one");
+        assert!(
+            m.contains_key("tray.tooltip_one"),
+            "{name} lacks tray.tooltip_one"
+        );
     }
 }
 
@@ -128,7 +168,10 @@ fn tray_tooltip_has_singular_form_in_every_locale() {
 fn setup_detail_tokens_have_messages() {
     for token in ac_bar::setup::DETAIL_TOKENS {
         for (loc, m) in both() {
-            assert!(m.contains_key(&format!("error.detail.{token}")), "{loc} lacks error.detail.{token}");
+            assert!(
+                m.contains_key(&format!("error.detail.{token}")),
+                "{loc} lacks error.detail.{token}"
+            );
         }
     }
 }
@@ -138,7 +181,10 @@ fn tuya_regions_have_labels() {
     for (id, url) in ac_bar::config::TUYA_REGIONS {
         assert!(url.starts_with("https://openapi"), "{url}");
         for (loc, m) in both() {
-            assert!(m.contains_key(&format!("setup.region.{id}")), "{loc} lacks setup.region.{id}");
+            assert!(
+                m.contains_key(&format!("setup.region.{id}")),
+                "{loc} lacks setup.region.{id}"
+            );
         }
     }
 }
@@ -156,10 +202,18 @@ fn every_locale_file_matches_en_and_is_registered() {
         let b: BTreeSet<_> = m.keys().collect();
         assert_eq!(a, b, "{tag}: keys differ: {:?}", a.symmetric_difference(&b));
         for (k, v) in &en {
-            assert_eq!(placeholders(v), placeholders(&m[k]), "{tag}: placeholders differ for {k}");
+            assert_eq!(
+                placeholders(v),
+                placeholders(&m[k]),
+                "{tag}: placeholders differ for {k}"
+            );
             assert!(!m[k].trim().is_empty(), "{tag}: {k} is empty");
         }
-        assert_eq!(resolve(&tag).tag(), tag, "{tag} is not registered in src/i18n.rs LOCALES");
+        assert_eq!(
+            resolve(&tag).tag(),
+            tag,
+            "{tag} is not registered in src/i18n.rs LOCALES"
+        );
     }
 }
 
@@ -170,7 +224,11 @@ fn secret_unknown_key_in_every_locale() {
         for key in ["setup.secret.unknown", "setup.secret.unknown_short"] {
             let v = m.get(key).unwrap_or_else(|| panic!("{loc} lacks {key}"));
             assert!(!v.trim().is_empty());
-            assert_ne!(Some(v), m.get("setup.secret.saved"), "{loc}: unknown must not claim saved");
+            assert_ne!(
+                Some(v),
+                m.get("setup.secret.saved"),
+                "{loc}: unknown must not claim saved"
+            );
         }
     }
 }
@@ -180,7 +238,10 @@ fn rf6_every_hint_token_has_locale_key() {
     // [RF 6] Every network failure token the drivers emit has VPN-aware hint copy in both locales.
     for token in ac_bar::net::HINT_TOKENS {
         for (loc, m) in both() {
-            assert!(m.contains_key(&format!("error.hint.{token}")), "{loc} lacks error.hint.{token}");
+            assert!(
+                m.contains_key(&format!("error.hint.{token}")),
+                "{loc} lacks error.hint.{token}"
+            );
         }
     }
 }
@@ -203,7 +264,9 @@ fn rf6_ambiguous_hint_tokens_have_lan_and_cloud_variants() {
 /// The string items of `const <name> = [...]` in ui/logic.js.
 fn js_array(name: &str) -> Vec<String> {
     let src = include_str!("../ui/logic.js");
-    let start = src.find(&format!("const {name} = [")).unwrap_or_else(|| panic!("{name} not in ui/logic.js"));
+    let start = src
+        .find(&format!("const {name} = ["))
+        .unwrap_or_else(|| panic!("{name} not in ui/logic.js"));
     let rest = &src[start..];
     let body = &rest[rest.find('[').unwrap() + 1..rest.find(']').unwrap()];
     body.split(',')
@@ -216,7 +279,10 @@ fn js_array(name: &str) -> Vec<String> {
 fn ui_hint_token_lists_match_rust() {
     // ui/logic.js keeps its own copy of the hint token lists: they must not drift.
     assert_eq!(js_array("HINT_TOKENS"), ac_bar::net::HINT_TOKENS);
-    assert_eq!(js_array("PER_KIND_HINT_TOKENS"), ac_bar::net::PER_KIND_HINT_TOKENS);
+    assert_eq!(
+        js_array("PER_KIND_HINT_TOKENS"),
+        ac_bar::net::PER_KIND_HINT_TOKENS
+    );
 }
 
 #[test]
@@ -236,8 +302,15 @@ fn tray_tooltip_and_header_summary_agree_for_zero_one_many() {
     }
     for (loc, m) in both() {
         for suffix in ["zero", "one", "other"] {
-            let (tray, header) = (format!("tray.tooltip_{suffix}"), format!("app.summary_{suffix}"));
-            assert_eq!(m.get(&tray), m.get(&header), "{loc}: {tray} differs from {header}");
+            let (tray, header) = (
+                format!("tray.tooltip_{suffix}"),
+                format!("app.summary_{suffix}"),
+            );
+            assert_eq!(
+                m.get(&tray),
+                m.get(&header),
+                "{loc}: {tray} differs from {header}"
+            );
             assert!(m.contains_key(&tray), "{loc} lacks {tray}");
         }
     }

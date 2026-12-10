@@ -33,11 +33,11 @@
 use crate::model::{
     AcState, Command, ErrorCode, ErrorInfo, FanSpeed, Mode, Source, MAX_TEMP_C, MIN_TEMP_C,
 };
+use crate::net::{self, Iface};
 use aes::cipher::{BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
 use aes::{Aes128, Aes256, Block};
 use md5::{Digest, Md5};
 use sha2::Sha256;
-use crate::net::{self, Iface};
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
@@ -636,11 +636,7 @@ impl Session {
                 }
             }
             let mut chunk = [0u8; 1024];
-            let n = self
-                .stream
-                .read(&mut chunk)
-                .await
-                .map_err(io_err)?;
+            let n = self.stream.read(&mut chunk).await.map_err(io_err)?;
             if n == 0 {
                 return Err(err(ErrorCode::Unreachable, "closed"));
             }
@@ -649,10 +645,7 @@ impl Session {
     }
 
     async fn write(&mut self, data: &[u8]) -> Result<(), ErrorInfo> {
-        self.stream
-            .write_all(data)
-            .await
-            .map_err(io_err)
+        self.stream.write_all(data).await.map_err(io_err)
     }
 
     /// Send one AA frame and return the first C0 state reply (other frames are skipped).
@@ -749,7 +742,11 @@ impl MideaDriver {
         .map_err(|_| {
             // Never connected: a network-path problem (VPN, firewall, device off). Connected but
             // silent: the device, not the network.
-            let t = if connected.load(Ordering::Relaxed) { "timeout" } else { net::CONNECT_TIMEOUT };
+            let t = if connected.load(Ordering::Relaxed) {
+                "timeout"
+            } else {
+                net::CONNECT_TIMEOUT
+            };
             err(ErrorCode::Unreachable, t)
         })?
     }

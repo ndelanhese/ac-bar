@@ -96,7 +96,10 @@ impl Snapshot {
     }
 
     pub fn get(&self, name: &str) -> Result<String, ErrorInfo> {
-        self.0.get(name).cloned().unwrap_or_else(|| Err(map_err(Error::NoEntry)))
+        self.0
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| Err(map_err(Error::NoEntry)))
     }
 
     /// `Some(true)`: stored. `Some(false)`: read, and really not there. `None`: not known

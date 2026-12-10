@@ -195,7 +195,12 @@ impl Service {
         let results = cfg
             .acs
             .iter()
-            .map(|ac| (ac.clone(), build_backend(ac, &cfg.tuya.base_url, keys, &store, http.as_ref())))
+            .map(|ac| {
+                (
+                    ac.clone(),
+                    build_backend(ac, &cfg.tuya.base_url, keys, &store, http.as_ref()),
+                )
+            })
             .collect();
         Ok(Self::from_results(results))
     }
@@ -227,7 +232,10 @@ impl Service {
 
     /// Every AC with the same error (a snapshot task that failed as a whole).
     pub fn failed_views(&self, err: &ErrorInfo) -> Vec<AcView> {
-        self.entries.iter().map(|e| e.view(Err(err.clone()))).collect()
+        self.entries
+            .iter()
+            .map(|e| e.view(Err(err.clone())))
+            .collect()
     }
 
     /// Every AC's last known view, with no I/O (after a command: no extra Midea session).

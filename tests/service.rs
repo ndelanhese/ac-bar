@@ -207,7 +207,8 @@ async fn missing_secret_maps_to_setup_needed() {
     // Hermetic: state.json in a temp dir, never the real ~/.config/ac-bar.
     let dir = tempfile::tempdir().unwrap();
     let keys = ac_bar::secrets::Snapshot::read();
-    let svc = Service::from_parts(&cfg(&["a"]), &keys, &dir.path().join("state.json"), None).unwrap();
+    let svc =
+        Service::from_parts(&cfg(&["a"]), &keys, &dir.path().join("state.json"), None).unwrap();
     let snap = svc.snapshot().await;
     assert_eq!(
         snap[0].state.as_ref().unwrap_err().code,
@@ -348,7 +349,11 @@ async fn slow_get_on_one_ac_does_not_block_command_on_another() {
     tokio::task::yield_now().await; // let the snapshot start A's 3 s get
     let t0 = tokio::time::Instant::now();
     svc.command("b", Command::SetPower(true)).await.unwrap();
-    assert!(t0.elapsed() < Duration::from_millis(100), "{:?}", t0.elapsed());
+    assert!(
+        t0.elapsed() < Duration::from_millis(100),
+        "{:?}",
+        t0.elapsed()
+    );
     assert_eq!(b.sent(), vec![Command::SetPower(true)]);
     snap.await.unwrap();
 }
@@ -364,7 +369,10 @@ async fn get_and_send_on_same_ac_never_overlap() {
     // cache-miss get inside a SetTemp, racing another snapshot
     let (_, t) = tokio::join!(svc.snapshot(), svc.command("a", Command::SetTemp(20)));
     t.unwrap();
-    assert!(!a.overlapped.load(Ordering::SeqCst), "get and send overlapped on one AC");
+    assert!(
+        !a.overlapped.load(Ordering::SeqCst),
+        "get and send overlapped on one AC"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -378,7 +386,11 @@ async fn snapshot_does_not_hold_lock_across_debounce_sleep() {
     tokio::time::sleep(Duration::from_millis(10)).await; // inside the 400 ms window
     let t0 = tokio::time::Instant::now();
     let views = svc.snapshot().await;
-    assert!(t0.elapsed() < Duration::from_millis(100), "snapshot waited {:?}", t0.elapsed());
+    assert!(
+        t0.elapsed() < Duration::from_millis(100),
+        "snapshot waited {:?}",
+        t0.elapsed()
+    );
     assert_eq!(temp(&views[0].state), 27);
     // a second set_temp can still enter the window and supersede the first
     let t = svc.command("a", Command::SetTemp(28)).await.unwrap();
@@ -397,15 +409,23 @@ async fn corrupt_or_empty_state_json_is_quarantined_and_service_still_builds() {
         let corrupt = dir.path().join("state.json.corrupt");
         std::fs::write(&corrupt, "older").unwrap();
         std::fs::write(&path, content).unwrap();
-        let svc = Service::from_parts(&cfg(&["a"]), &ac_bar::secrets::Snapshot::empty(), &path, None)
-            .expect("service builds despite a corrupt state.json");
+        let svc = Service::from_parts(
+            &cfg(&["a"]),
+            &ac_bar::secrets::Snapshot::empty(),
+            &path,
+            None,
+        )
+        .expect("service builds despite a corrupt state.json");
         assert_eq!(svc.snapshot().await.len(), 1);
         assert_eq!(std::fs::read_to_string(&corrupt).unwrap(), content);
         assert!(!path.exists(), "corrupt file moved aside");
         // And the store is usable again.
         let store = ac_bar::store::StateStore::load(&path).unwrap();
         store.put("k", &AcState::default_off()).unwrap();
-        assert!(ac_bar::store::StateStore::load(&path).unwrap().get("k").is_some());
+        assert!(ac_bar::store::StateStore::load(&path)
+            .unwrap()
+            .get("k")
+            .is_some());
     }
 }
 
@@ -429,17 +449,31 @@ async fn cached_views_after_a_command_do_no_io_and_show_the_new_state() {
     // After a command the UI is refreshed from cache: no extra Midea session per click.
     let (a, m) = (Fake::ok(), Fake::ok());
     let svc = mixed(a.clone(), m.clone());
-    assert!(svc.cached_views().is_none(), "nothing known yet: caller takes a live snapshot");
+    assert!(
+        svc.cached_views().is_none(),
+        "nothing known yet: caller takes a live snapshot"
+    );
     svc.snapshot().await;
     svc.command("a", Command::SetPower(true)).await.unwrap();
     let (gets_a, gets_m, sent_m) = (a.gets(), m.gets(), m.sent().len());
     let views = svc.cached_views().expect("every AC has a known view");
-    assert_eq!((a.gets(), m.gets(), m.sent().len()), (gets_a, gets_m, sent_m), "no driver calls");
-    assert_eq!(m.gets(), 1, "the Midea unit was read once (the snapshot), not again");
+    assert_eq!(
+        (a.gets(), m.gets(), m.sent().len()),
+        (gets_a, gets_m, sent_m),
+        "no driver calls"
+    );
+    assert_eq!(
+        m.gets(),
+        1,
+        "the Midea unit was read once (the snapshot), not again"
+    );
     let ids: Vec<_> = views.iter().map(|v| v.id.as_str()).collect();
     assert_eq!(ids, ["a", "m"]);
     assert_eq!(views[1].kind, KindTag::Midea);
-    assert!(views[0].state.as_ref().unwrap().power, "shows the command's result");
+    assert!(
+        views[0].state.as_ref().unwrap().power,
+        "shows the command's result"
+    );
     assert!(views[1].state.is_ok());
 }
 
@@ -450,7 +484,10 @@ async fn cached_views_keep_a_failing_ac_failing() {
     svc.snapshot().await;
     svc.command("a", Command::SetPower(true)).await.unwrap();
     let views = svc.cached_views().unwrap();
-    assert_eq!(views[1].state.as_ref().unwrap_err().code, ErrorCode::Unreachable);
+    assert_eq!(
+        views[1].state.as_ref().unwrap_err().code,
+        ErrorCode::Unreachable
+    );
     assert_eq!(b.gets(), 1);
 }
 
@@ -479,7 +516,10 @@ async fn cold_cache_set_temp_get_serializes_with_a_snapshot() {
     });
     r.unwrap();
     assert_eq!(fake.gets(), 2);
-    assert!(!fake.overlapped.load(Ordering::SeqCst), "get/get overlapped on one AC");
+    assert!(
+        !fake.overlapped.load(Ordering::SeqCst),
+        "get/get overlapped on one AC"
+    );
 }
 
 #[tokio::test]
@@ -495,7 +535,10 @@ async fn a_panicking_task_still_yields_a_reply() {
     })
     .await
     .unwrap_err();
-    assert_eq!((e.code, e.detail.as_deref()), (ErrorCode::Io, Some("task_failed")));
+    assert_eq!(
+        (e.code, e.detail.as_deref()),
+        (ErrorCode::Io, Some("task_failed"))
+    );
     // The snapshot reply for that case: every AC, each with the error.
     let svc = service(vec![("a", Fake::ok()), ("b", Fake::ok())]);
     let views = svc.failed_views(&e);

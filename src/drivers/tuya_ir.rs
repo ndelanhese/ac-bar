@@ -201,14 +201,11 @@ impl Client {
         if let Some(tok) = token {
             req = req.header("access_token", tok);
         }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| ErrorInfo {
-                code: ErrorCode::Unreachable,
-                // A stable token the UI turns into a hint; unclassified failures carry none.
-                detail: crate::net::classify_http_error(&e).map(String::from),
-            })?;
+        let resp = req.send().await.map_err(|e| ErrorInfo {
+            code: ErrorCode::Unreachable,
+            // A stable token the UI turns into a hint; unclassified failures carry none.
+            detail: crate::net::classify_http_error(&e).map(String::from),
+        })?;
         let status = resp.status();
         resp.json::<Envelope>().await.map_err(|e| {
             err(
@@ -361,7 +358,10 @@ impl TuyaIrDriver {
     }
 
     /// Replace how the per-request HTTP client is built (tests count the builds).
-    pub fn with_http_factory(mut self, f: impl Fn() -> reqwest::Client + Send + Sync + 'static) -> Self {
+    pub fn with_http_factory(
+        mut self,
+        f: impl Fn() -> reqwest::Client + Send + Sync + 'static,
+    ) -> Self {
         self.client.http = Arc::new(move || Ok(f()));
         self
     }

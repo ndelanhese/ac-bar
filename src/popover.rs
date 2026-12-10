@@ -40,7 +40,11 @@ pub fn position_under(tray: Rect, win: Size, screen: Rect) -> (f64, f64) {
     let right = screen.x + screen.w - win.w - EDGE;
     let left = screen.x + EDGE;
     // min then max (not f64::clamp, which panics when the screen is narrower than the window)
-    let x = if right < left { screen.x } else { centered.min(right).max(left) };
+    let x = if right < left {
+        screen.x
+    } else {
+        centered.min(right).max(left)
+    };
     let y = (tray.y + tray.h + GAP).max(screen.y);
     (x, y)
 }
@@ -48,7 +52,9 @@ pub fn position_under(tray: Rect, win: Size, screen: Rect) -> (f64, f64) {
 /// Window height for a requested content height: 200..=min(700, screen - margin), whole
 /// points. Never panics, even on screens shorter than the minimum.
 pub fn clamp_height(requested: f64, screen_height: f64) -> f64 {
-    let max = MAX_HEIGHT.min(screen_height - SCREEN_MARGIN).max(MIN_HEIGHT);
+    let max = MAX_HEIGHT
+        .min(screen_height - SCREEN_MARGIN)
+        .max(MIN_HEIGHT);
     if requested.is_nan() {
         return MIN_HEIGHT;
     }
@@ -56,7 +62,12 @@ pub fn clamp_height(requested: f64, screen_height: f64) -> f64 {
 }
 
 /// Screen assumed when no display is known at all.
-pub const FALLBACK_SCREEN: Rect = Rect { x: 0.0, y: 0.0, w: 1440.0, h: 900.0 };
+pub const FALLBACK_SCREEN: Rect = Rect {
+    x: 0.0,
+    y: 0.0,
+    w: 1440.0,
+    h: 900.0,
+};
 
 /// Finds the display that holds the menu bar icon and converts the icon's rect to points.
 ///
@@ -69,12 +80,22 @@ pub const FALLBACK_SCREEN: Rect = Rect { x: 0.0, y: 0.0, w: 1440.0, h: 900.0 };
 /// mixed DPI the rect alone can be ambiguous (1x external at 2000 px = 1000 pt on a 2x main),
 /// so without a cursor the first listed match wins. No displays: `FALLBACK_SCREEN` at scale
 /// 1. A non-finite or non-positive scale counts as 1. Returns (icon in points, screen frame).
-pub fn locate_tray(tray_px: Rect, monitors: &[(Rect, f64)], cursor_pts: Option<(f64, f64)>) -> (Rect, Rect) {
+pub fn locate_tray(
+    tray_px: Rect,
+    monitors: &[(Rect, f64)],
+    cursor_pts: Option<(f64, f64)>,
+) -> (Rect, Rect) {
     let convert = |s: f64| {
         let s = if s.is_finite() && s > 0.0 { s } else { 1.0 };
-        Rect { x: tray_px.x / s, y: tray_px.y / s, w: tray_px.w / s, h: tray_px.h / s }
+        Rect {
+            x: tray_px.x / s,
+            y: tray_px.y / s,
+            w: tray_px.w / s,
+            h: tray_px.h / s,
+        }
     };
-    let by_cursor = cursor_pts.and_then(|(cx, cy)| monitors.iter().find(|(f, _)| f.contains(cx, cy)));
+    let by_cursor =
+        cursor_pts.and_then(|(cx, cy)| monitors.iter().find(|(f, _)| f.contains(cx, cy)));
     let by_center = || {
         monitors.iter().find(|(f, s)| {
             let t = convert(*s);

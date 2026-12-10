@@ -19,13 +19,13 @@
 //! `AC_BAR_SHOW_ON_START=1` opens the popover at launch, `AC_BAR_DEBUG=1` logs IPC/focus
 //! events (message kinds and sizes only, never payloads).
 use ac_bar::config::Config;
-use ac_bar::secrets;
-use ac_bar::setup::{self, SecretState, SecretStatus};
 use ac_bar::i18n::{self, Locale};
 use ac_bar::ipc::{self, js_call, IpcMsg};
 use ac_bar::model::{Command, ErrorCode, ErrorInfo};
 use ac_bar::popover::{self, CachedPush, PageState, Rect, Size, WIDTH};
+use ac_bar::secrets;
 use ac_bar::service::{guarded, AcView, Service};
+use ac_bar::setup::{self, SecretState, SecretStatus};
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -173,7 +173,9 @@ fn reduce_transparency() -> bool {
 }
 
 fn decode_icon(bytes: &[u8], scale: f64) -> Option<Icon> {
-    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes)).read_info().ok()?;
+    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+        .read_info()
+        .ok()?;
     let mut buf = vec![0; reader.output_buffer_size()?];
     let info = reader.next_frame(&mut buf).ok()?;
     if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight {
@@ -264,7 +266,11 @@ impl App {
             let (svc, status, err) = if demo {
                 // Demo: pretend every secret is saved so the setup screen can be exercised
                 // (Load remotes answers with canned remotes; Save answers demo_mode).
-                (ac_bar::demo::service(), SecretStatus::all(SecretState::Set), None)
+                (
+                    ac_bar::demo::service(),
+                    SecretStatus::all(SecretState::Set),
+                    None,
+                )
             } else {
                 build_real_service()
             };
@@ -272,7 +278,13 @@ impl App {
         });
     }
 
-    fn on_service_ready(&mut self, gen: u64, svc: Arc<Service>, status: SecretStatus, err: Option<ErrorInfo>) {
+    fn on_service_ready(
+        &mut self,
+        gen: u64,
+        svc: Arc<Service>,
+        status: SecretStatus,
+        err: Option<ErrorInfo>,
+    ) {
         if gen != self.build_gen {
             return; // a newer build is on its way
         }
@@ -345,7 +357,11 @@ impl App {
             };
             (frame, s)
         };
-        let monitors: Vec<(Rect, f64)> = self.window.available_monitors().map(|m| points(&m)).collect();
+        let monitors: Vec<(Rect, f64)> = self
+            .window
+            .available_monitors()
+            .map(|m| points(&m))
+            .collect();
         let primary = self.window.primary_monitor();
         let primary_scale = primary.as_ref().map_or(1.0, |m| m.scale_factor());
         let Some(r) = rect.filter(|r| r.size.width > 0) else {
@@ -354,7 +370,12 @@ impl App {
                 .map(|p| points(&p).0)
                 .or(monitors.first().map(|(f, _)| *f))
                 .unwrap_or(popover::FALLBACK_SCREEN);
-            let tray = Rect { x: screen.x + screen.w / 2.0 - 12.0, y: screen.y, w: 24.0, h: 24.0 };
+            let tray = Rect {
+                x: screen.x + screen.w / 2.0 - 12.0,
+                y: screen.y,
+                w: 24.0,
+                h: 24.0,
+            };
             return (tray, screen);
         };
         let cursor = use_cursor
@@ -426,7 +447,9 @@ impl App {
     /// At most one snapshot in flight and one queued behind it.
     /// Before the first service is ready this is a no-op: `ServiceReady` requests one.
     fn request_snapshot(&mut self) {
-        let Some(svc) = self.service.clone() else { return };
+        let Some(svc) = self.service.clone() else {
+            return;
+        };
         if self.snap_in_flight {
             self.snap_queued = true;
             return;
@@ -451,14 +474,19 @@ impl App {
         // Every path below ends in exactly one CommandOk/CommandFailed.
         self.cached_push.command_started();
         let Some(svc) = self.service.clone() else {
-            let _ = proxy.send_event(UserEvent::CommandFailed(ac, err_info(ErrorCode::Io, "service_not_ready")));
+            let _ = proxy.send_event(UserEvent::CommandFailed(
+                ac,
+                err_info(ErrorCode::Io, "service_not_ready"),
+            ));
             return;
         };
         let gen = self.service_gen;
         // Not gated by snapshots: Service serializes I/O per AC only.
         self.rt.spawn(async move {
             let a = ac.clone();
-            let res = guarded(async move { svc.command(&a, cmd).await }).await.and_then(|r| r);
+            let res = guarded(async move { svc.command(&a, cmd).await })
+                .await
+                .and_then(|r| r);
             let _ = proxy.send_event(match res {
                 Ok(_) => UserEvent::CommandOk(gen),
                 Err(e) => UserEvent::CommandFailed(ac, e),
@@ -475,7 +503,9 @@ impl App {
     }
 
     fn push_cached(&mut self) {
-        let Some(svc) = self.service.clone() else { return };
+        let Some(svc) = self.service.clone() else {
+            return;
+        };
         match svc.cached_views() {
             Some(views) => self.push_views(&views),
             // Some AC was never read (no view to show yet): read them all.
@@ -521,7 +551,11 @@ impl App {
         tray.set_title((on > 0).then(|| on.to_string()));
         let tooltip = (!ok.is_empty()).then(|| {
             let (count, total) = (on.to_string(), ok.len().to_string());
-            i18n::t(&self.locale, &i18n::count_key("tray.tooltip", on), &[("count", &count), ("total", &total)])
+            i18n::t(
+                &self.locale,
+                &i18n::count_key("tray.tooltip", on),
+                &[("count", &count), ("total", &total)],
+            )
         });
         if let Err(e) = tray.set_tooltip(tooltip) {
             log(&format!("tooltip_error {e}"));
@@ -529,7 +563,8 @@ impl App {
     }
 
     fn send_init(&mut self) {
-        let dict = |l: &Locale| serde_json::from_str::<Value>(i18n::dict_json(l)).unwrap_or(Value::Null);
+        let dict =
+            |l: &Locale| serde_json::from_str::<Value>(i18n::dict_json(l)).unwrap_or(Value::Null);
         let solid = self.vibrancy_failed || reduce_transparency();
         let payload = json!({
             "locale": self.locale.tag(),
@@ -725,7 +760,10 @@ fn main() {
     MenuEvent::set_event_handler(Some(Arc::new(move |e| {
         let _ = p.send_event(UserEvent::Menu(e));
     })));
-    if let Some(ms) = std::env::var("AC_BAR_EXIT_AFTER_MS").ok().and_then(|v| v.parse().ok()) {
+    if let Some(ms) = std::env::var("AC_BAR_EXIT_AFTER_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
         let p = proxy.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(ms));
@@ -760,7 +798,11 @@ fn main() {
         cached_push: CachedPush::default(),
         debug,
     };
-    log(if demo { "started mode=demo" } else { "started mode=normal" });
+    log(if demo {
+        "started mode=demo"
+    } else {
+        "started mode=normal"
+    });
     // Never on the main thread: the Keychain may block on an access prompt.
     app.spawn_build();
 
@@ -808,7 +850,9 @@ fn main() {
                 }
                 UserEvent::Ipc(raw) => app.on_ipc(&raw, target),
                 UserEvent::Snapshot(gen, views) => app.on_snapshot(gen, views),
-                UserEvent::ServiceReady(gen, svc, status, err) => app.on_service_ready(gen, svc, status, err),
+                UserEvent::ServiceReady(gen, svc, status, err) => {
+                    app.on_service_ready(gen, svc, status, err)
+                }
                 UserEvent::Rebuild => app.spawn_build(),
                 UserEvent::Call(func, args) => app.run_js(&js_call(func, &args)),
                 // A command on a replaced service has nothing to push.

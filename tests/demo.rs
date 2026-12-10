@@ -7,7 +7,10 @@ async fn demo_service_changes_state_and_has_one_failing_ac() {
     assert_eq!(views.len(), 3);
     assert!(views.iter().all(|v| v.state.is_ok()));
 
-    let s = svc.command("living", Command::SetPower(false)).await.unwrap();
+    let s = svc
+        .command("living", Command::SetPower(false))
+        .await
+        .unwrap();
     assert!(!s.power);
     assert_eq!(s.source, Source::Live);
 
@@ -15,6 +18,9 @@ async fn demo_service_changes_state_and_has_one_failing_ac() {
     assert_eq!(s.temp_c, 19);
     assert!(matches!(s.source, Source::LastSent { at_unix } if at_unix > 0));
 
-    let err = svc.command("garage", Command::SetPower(true)).await.unwrap_err();
+    let err = svc
+        .command("garage", Command::SetPower(true))
+        .await
+        .unwrap_err();
     assert_eq!(err.code, ErrorCode::Remote);
 }
