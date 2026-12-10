@@ -220,7 +220,7 @@
   "setup.cloud.manual": "Digitar token e chave à mão",
   "setup.cloud.use_account": "Usar minha própria conta Midea (opcional)",
   "setup.cloud.howto.title": "Como isso funciona?",
-  "setup.cloud.howto.1": "Clique em Obter token e chave. O ac-bar envia à Midea só o ID deste ar-condicionado e recebe as chaves dele.",
+  "setup.cloud.howto.1": "Clique em Obter token e chave. O ac-bar envia à Midea o ID deste ar-condicionado (mais um ID aleatório do app; a Midea também vê seu endereço IP, como qualquer site) e recebe as chaves dele.",
   "setup.cloud.howto.2": "Não precisa de conta, mesmo que você entre no app da Midea com Google ou Apple.",
   "setup.cloud.howto.3": "Feche o app da Midea no celular enquanto o ac-bar confere as chaves: o ar-condicionado fala com um app por vez.",
   "setup.cloud.howto.4": "Deixe o ar-condicionado e este Mac na mesma rede Wi-Fi.",
@@ -231,7 +231,7 @@
   "error.detail.midea_cloud_wrong_password": "A Midea diz que a senha está errada. Use a mesma senha do app Midea SmartHome ou deixe os dois campos em branco: não precisa de conta.",
   "error.detail.midea_cloud_unknown_account": "A Midea não conhece este e-mail. Confira ou deixe os dois campos em branco: não precisa de conta.",
   "error.detail.midea_cloud_device_not_found": "Este ar-condicionado não está nesta conta Midea. Deixe os campos da conta em branco para não usar conta ou confira o ID do dispositivo.",
-  "error.detail.midea_cloud_rate_limited": "A Midea pausou os logins depois de muitas tentativas. Aguarde uns 5 minutos e tente de novo.",
+  "error.detail.midea_cloud_rate_limited": "A Midea pausou os logins depois de muitas tentativas. Aguarde alguns minutos e tente de novo.",
   "error.detail.midea_cloud_unavailable": "A nuvem da Midea não está respondendo agora. Tente de novo em alguns minutos.",
   "error.detail.midea_cloud_error": "A nuvem da Midea recusou o pedido. Tente mais tarde ou digite o token e a chave à mão.",
   "error.detail.midea_cloud_bad_reply": "A nuvem da Midea mandou uma resposta inesperada. Tente mais tarde ou digite o token e a chave à mão.",
@@ -250,5 +250,8 @@
   "error.detail.midea_cloud_region_invalid": "Escolha uma região da lista.",
   "setup.cloud.default.midea_cloud_keys_rejected": "O ar-condicionado não aceitou as chaves que a Midea enviou. Tente outra região ou sua própria conta em Mais opções, ou digite as chaves à mão.",
   "setup.cloud.default.midea_cloud_error": "A nuvem da Midea recusou o pedido. Tente outra região ou sua própria conta em Mais opções, ou digite as chaves à mão.",
-  "setup.cloud.default.midea_cloud_bad_reply": "A nuvem da Midea mandou uma resposta inesperada. Tente outra região ou sua própria conta em Mais opções, ou digite as chaves à mão."
+  "setup.cloud.default.midea_cloud_bad_reply": "A nuvem da Midea mandou uma resposta inesperada. Tente outra região ou sua própria conta em Mais opções, ou digite as chaves à mão.",
+  "error.detail.midea_cloud_password_unsupported": "O login da Midea só aceita senhas com letras, números e símbolos de um teclado americano (sem acentos, ç ou outros caracteres). Troque a senha no app da Midea ou deixe os dois campos em branco: não precisa de conta.",
+  "error.detail.midea_cloud_password_too_long": "Esta senha é longa demais para o login da Midea (no máximo 256 caracteres).",
+  "setup.cloud.cooldown": "Para proteger sua conta Midea de um bloqueio, tente de novo em {seconds} s."
 }

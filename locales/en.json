@@ -220,7 +220,7 @@
   "setup.cloud.manual": "Enter token and key manually",
   "setup.cloud.use_account": "Use my own Midea account (optional)",
   "setup.cloud.howto.title": "How does this work?",
-  "setup.cloud.howto.1": "Click Get token and key. ac-bar sends Midea only this air conditioner's ID and gets its keys back.",
+  "setup.cloud.howto.1": "Click Get token and key. ac-bar sends Midea this air conditioner's ID (plus a random app ID, and Midea sees your IP address, as with any website) and gets its keys back.",
   "setup.cloud.howto.2": "No account needed, even if you sign in to the Midea app with Google or Apple.",
   "setup.cloud.howto.3": "Close the Midea app on your phone while ac-bar checks the keys: the air conditioner talks to one app at a time.",
   "setup.cloud.howto.4": "Keep the air conditioner and this Mac on the same Wi-Fi.",
@@ -231,7 +231,7 @@
   "error.detail.midea_cloud_wrong_password": "Midea says the password is wrong. Use the same password as the Midea SmartHome app, or leave both fields blank: no account is needed.",
   "error.detail.midea_cloud_unknown_account": "Midea doesn't know this email. Check it, or leave both fields blank: no account is needed.",
   "error.detail.midea_cloud_device_not_found": "This air conditioner isn't in this Midea account. Leave the account fields blank to use no account, or check the device ID.",
-  "error.detail.midea_cloud_rate_limited": "Midea paused sign-ins after too many tries. Wait about 5 minutes and try again.",
+  "error.detail.midea_cloud_rate_limited": "Midea paused sign-ins after too many tries. Wait a few minutes and try again.",
   "error.detail.midea_cloud_unavailable": "The Midea cloud isn't answering right now. Try again in a few minutes.",
   "error.detail.midea_cloud_error": "The Midea cloud refused the request. Try again later, or enter the token and key manually.",
   "error.detail.midea_cloud_bad_reply": "The Midea cloud sent an unexpected answer. Try again later, or enter the token and key manually.",
@@ -250,5 +250,8 @@
   "error.detail.midea_cloud_region_invalid": "Pick a region from the list.",
   "setup.cloud.default.midea_cloud_keys_rejected": "Your air conditioner didn't accept the keys Midea sent. Try another region or your own account under More options, or enter the keys by hand.",
   "setup.cloud.default.midea_cloud_error": "Midea's cloud refused the request. Try another region or your own account under More options, or enter the keys by hand.",
-  "setup.cloud.default.midea_cloud_bad_reply": "Midea's cloud sent an unexpected answer. Try another region or your own account under More options, or enter the keys by hand."
+  "setup.cloud.default.midea_cloud_bad_reply": "Midea's cloud sent an unexpected answer. Try another region or your own account under More options, or enter the keys by hand.",
+  "error.detail.midea_cloud_password_unsupported": "Midea's sign-in only takes passwords made of letters, numbers and symbols found on a US keyboard (no accents or other characters). Change the password in the Midea app, or leave both fields blank: no account is needed.",
+  "error.detail.midea_cloud_password_too_long": "This password is too long for Midea's sign-in (256 characters at most).",
+  "setup.cloud.cooldown": "To protect your Midea account from a lockout, try again in {seconds} s."
 }

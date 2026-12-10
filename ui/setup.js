@@ -215,6 +215,11 @@
       });
     }
 
+    // The own-account password never outlives the screen: cleared on close and on hide too.
+    function forgetPassword() {
+      inputs['midea.cloud_password'].value = '';
+    }
+
     function hideSecrets() {
       els.form.querySelectorAll('.reveal').forEach(function (btn) {
         const input = $(btn.getAttribute('aria-controls'));
@@ -535,10 +540,12 @@
       if (cloud.phase === 'ready') return [t('setup.cloud.ready'), 'ok'];
       if (cloud.phase === 'failed') {
         const m = L.cloudMessage(cloud.err, cloud.lan, cloud.own);
+        const wait = L.cloudCooldown(cloud, Date.now());
+        const cool = wait ? t('setup.cloud.cooldown', { seconds: wait }) : '';
         // Field problems are shown under the field itself.
-        if (L.fieldForDetail(cloud.err && cloud.err.detail)) return ['', null];
-        const msg = tx(m.keys);
-        return [m.hint ? msg + ' ' + t(m.hint) : msg, 'error'];
+        if (L.fieldForDetail(cloud.err && cloud.err.detail)) return [cool, cool ? 'error' : null];
+        const msg = tx(m.keys) + (m.hint ? ' ' + t(m.hint) : '') + (cool ? ' ' + cool : '');
+        return [msg, 'error'];
       }
       return ['', null];
     }
@@ -586,9 +593,14 @@
         inputs[first].focus();
         return;
       }
-      const id = ++scanSeq;
       const own = L.cloudOwn(account, password);
-      const next = L.cloudReduce(cloud, { type: 'start', id: id, own: own });
+      const wait = own ? L.cloudCooldown(cloud, Date.now()) : 0;
+      if (wait) {
+        setStatus(els.cloudStatus, t('setup.cloud.cooldown', { seconds: wait }), 'error');
+        return;
+      }
+      const id = ++scanSeq;
+      const next = L.cloudReduce(cloud, { type: 'start', id: id, own: own, now: Date.now() });
       if (next === cloud) return; // one at a time
       cloud = next;
       setBusy('cloudGet', true);
@@ -601,12 +613,16 @@
     }
 
     function onMideaCloud(result, timedOut) {
-      const next = L.cloudReduce(cloud, timedOut ? { type: 'timeout' } : { type: 'result', result: result });
+      const next = L.cloudReduce(cloud, timedOut ? { type: 'timeout' } : { type: 'result', result: result, now: Date.now() });
       if (next === cloud) return;
       cloud = next;
       clearTimeout(scanTimers.cloudGet);
       setBusy('cloudGet', false);
       inputs['midea.cloud_password'].value = '';
+      const wait = L.cloudCooldown(cloud, Date.now());
+      clearTimeout(scanTimers.cloudCool);
+      // Drop the "try again in" line once the wait is over (one update, not a ticking count).
+      if (wait) scanTimers.cloudCool = setTimeout(renderCloud, wait * 1000 + 50);
       if (cloud.phase === 'ready') {
         setFieldError('midea.token', null);
         setFieldError('midea.key', null);
@@ -931,6 +947,7 @@
       onDiscovered: function (r) { onDiscovered(r, false); },
       onHubs: function (r) { onHubs(r, false); },
       onMideaCloud: function (r) { onMideaCloud(r, false); },
+      forgetPassword: forgetPassword,
       // Locale changed (onInit after the view was built): refresh generated labels.
       relabel: function () {
         els.form.querySelectorAll('.reveal').forEach(function (btn) {

@@ -355,6 +355,7 @@
 
   function closeSetup() {
     if (view !== 'setup') return;
+    setup.forgetPassword();
     showView('main');
     els.settings.focus();
     post({ type: 'setup_close' });
@@ -472,6 +473,7 @@
       debouncer.flush();
       stopTicker();
       setup.hideSecrets();
+      setup.forgetPassword();
     },
     onSetup: function (v) { setup.onSetup(v); },
     onRemotes: function (r) { setup.onRemotes(r); },

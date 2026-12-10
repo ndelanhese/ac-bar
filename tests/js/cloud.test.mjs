@@ -142,3 +142,27 @@ test('cloud detail tokens map to their fields', () => {
   assert.equal(L.fieldForDetail('midea_cloud_unknown_account'), 'midea.cloud_account');
   assert.equal(L.fieldForDetail('midea_cloud_account_missing'), 'midea.cloud_account');
 });
+
+test('cloud cooldown: 30 s after wrong_password or rate_limited on the own account only', () => {
+  const t0 = 1_000_000;
+  const fail = (detail, own) => {
+    const s = L.cloudReduce(L.cloudInit(), { type: 'start', id: 1, own: own, now: t0 });
+    return L.cloudReduce(s, { type: 'result', now: t0, result: { id: 1, err: { code: 'auth', detail: detail } } });
+  };
+  const w = fail('midea_cloud_wrong_password', true);
+  assert.equal(L.cloudCooldown(w, t0), 30);
+  assert.equal(L.cloudCooldown(w, t0 + 29_001), 1);
+  assert.equal(L.cloudCooldown(w, t0 + 30_000), 0);
+  assert.equal(L.cloudReduce(w, { type: 'start', id: 2, own: true, now: t0 + 1000 }), w, 'own account blocked');
+  assert.equal(L.cloudReduce(w, { type: 'start', id: 2, own: true, now: t0 + 30_000 }).phase, 'busy');
+  assert.equal(L.cloudReduce(w, { type: 'start', id: 2, own: false, now: t0 + 1000 }).phase, 'busy', 'no-account path is not blocked');
+  assert.equal(L.cloudCooldown(fail('midea_cloud_rate_limited', true), t0), 30);
+  assert.equal(L.cloudCooldown(fail('midea_cloud_rate_limited', false), t0), 0, 'public account: nothing of the user to protect');
+  assert.equal(L.cloudCooldown(fail('midea_cloud_unavailable', true), t0), 0);
+  assert.equal(L.cloudCooldown(L.cloudInit(), t0), 0);
+});
+
+test('new password tokens map to the password field', () => {
+  assert.equal(L.fieldForDetail('midea_cloud_password_unsupported'), 'midea.cloud_password');
+  assert.equal(L.fieldForDetail('midea_cloud_password_too_long'), 'midea.cloud_password');
+});

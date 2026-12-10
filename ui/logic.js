@@ -292,6 +292,7 @@
     region_invalid: 'tuya.region',
     midea_cloud_account_missing: 'midea.cloud_account', midea_cloud_unknown_account: 'midea.cloud_account',
     midea_cloud_password_missing: 'midea.cloud_password', midea_cloud_wrong_password: 'midea.cloud_password',
+    midea_cloud_password_unsupported: 'midea.cloud_password', midea_cloud_password_too_long: 'midea.cloud_password',
   };
 
   function fieldForDetail(token) {
@@ -400,24 +401,44 @@
   // holds them for Save. Same request-id discipline as the scans; `reset` forgets them (unit
   // changed, saved, setup reopened, token typed by hand) and drops a reply still on its way.
   // `own`: the request used the user's own account (else msmart-ng's public default one).
+  // `until`: after a wrong password or a sign-in pause on the user's own account, no new
+  // own-account try before this time (ms), so the user cannot hammer it into a lockout.
+  const CLOUD_COOLDOWN_MS = 30000;
+  const COOLDOWN_DETAILS = ['midea_cloud_wrong_password', 'midea_cloud_rate_limited'];
+
   function cloudInit() {
-    return { phase: 'idle', req: null, err: null, lan: false, own: false };
+    return { phase: 'idle', req: null, err: null, lan: false, own: false, until: 0 };
+  }
+
+  // Whole seconds left before the own account may be tried again (0 = now).
+  function cloudCooldown(s, now) {
+    const left = ((s && s.until) || 0) - now;
+    return left > 0 ? Math.ceil(left / 1000) : 0;
   }
 
   function cloudReduce(s, ev) {
     switch (ev.type) {
       case 'start':
-        return s.phase === 'busy' ? s : { phase: 'busy', req: ev.id, err: null, lan: false, own: ev.own === true };
+        if (s.phase === 'busy') return s;
+        if (ev.own === true && cloudCooldown(s, ev.now || 0) > 0) return s;
+        return { phase: 'busy', req: ev.id, err: null, lan: false, own: ev.own === true, until: s.until || 0 };
       case 'result': {
         const r = ev.result || {};
         if (s.phase !== 'busy' || r.id !== s.req) return s;
-        if (r.ok === true) return { phase: 'ready', req: null, err: null, lan: false, own: s.own };
-        return { phase: 'failed', req: null, err: r.err || {}, lan: r.lan === true, own: s.own };
+        if (r.ok === true) return { phase: 'ready', req: null, err: null, lan: false, own: s.own, until: 0 };
+        const err = r.err || {};
+        const cool = s.own && COOLDOWN_DETAILS.indexOf(err.detail) >= 0;
+        return { phase: 'failed', req: null, err: err, lan: r.lan === true, own: s.own, until: cool ? (ev.now || 0) + CLOUD_COOLDOWN_MS : s.until || 0 };
       }
       case 'timeout':
-        return s.phase === 'busy' ? { phase: 'failed', req: null, err: { code: 'unreachable' }, lan: false, own: s.own } : s;
-      case 'reset':
-        return s.phase === 'idle' ? s : cloudInit();
+        return s.phase === 'busy' ? { phase: 'failed', req: null, err: { code: 'unreachable' }, lan: false, own: s.own, until: s.until || 0 } : s;
+      case 'reset': {
+        // The cooldown outlives a reset (picking another unit must not skip it).
+        if (s.phase === 'idle') return s;
+        const fresh = cloudInit();
+        fresh.until = s.until || 0;
+        return fresh;
+      }
       default:
         return s;
     }
@@ -567,6 +588,7 @@
     cloudReady: cloudReady,
     cloudRequest: cloudRequest,
     cloudOwn: cloudOwn,
+    cloudCooldown: cloudCooldown,
     cloudCheck: cloudCheck,
     cloudMessage: cloudMessage,
     onboardingInit: onboardingInit,
