@@ -1,4 +1,4 @@
-use ac_bar::ipc::{self, js_call, IpcMsg, MAX_MESSAGE_LEN, MAX_SETUP_MESSAGE_LEN};
+use ac_bar::ipc::{self, js_call, IpcMsg, LoginItemSet, MAX_MESSAGE_LEN, MAX_SETUP_MESSAGE_LEN};
 use ac_bar::model::{Command, FanSpeed, Mode};
 use serde_json::json;
 
@@ -200,5 +200,67 @@ fn setup_close_parses() {
     // Not a setup form: the small cap applies.
     let pad = "x".repeat(ipc::MAX_MESSAGE_LEN);
     let big = format!(r#"{{"type":"setup_close","_":"{pad}"}}"#);
+    assert!(ipc::parse(&big).is_err());
+}
+
+#[test]
+fn onboarding_ipc_messages_validated() {
+    for (raw, want, kind) in [
+        (
+            r#"{"type":"login_item_get"}"#,
+            IpcMsg::LoginItemGet,
+            "login_item_get",
+        ),
+        (
+            r#"{"type":"login_item_set","enabled":true}"#,
+            IpcMsg::LoginItemSet(LoginItemSet { enabled: true }),
+            "login_item_set",
+        ),
+        (
+            r#"{"type":"login_item_set","enabled":false}"#,
+            IpcMsg::LoginItemSet(LoginItemSet { enabled: false }),
+            "login_item_set",
+        ),
+        (
+            r#"{"type":"login_item_open_settings"}"#,
+            IpcMsg::LoginItemOpenSettings,
+            "login_item_open_settings",
+        ),
+        (
+            r#"{"type":"onboarding_get"}"#,
+            IpcMsg::OnboardingGet,
+            "onboarding_get",
+        ),
+        (
+            r#"{"type":"onboarding_complete"}"#,
+            IpcMsg::OnboardingComplete,
+            "onboarding_complete",
+        ),
+        (
+            r#"{"type":"local_network_probe"}"#,
+            IpcMsg::LocalNetworkProbe,
+            "local_network_probe",
+        ),
+    ] {
+        let msg = ipc::parse(raw).unwrap_or_else(|e| panic!("{raw}: {e}"));
+        assert_eq!(msg, want);
+        assert_eq!(msg.kind(), kind);
+    }
+    for bad in [
+        r#"{"type":"login_item_set"}"#,
+        r#"{"type":"login_item_set","enabled":"true"}"#,
+        r#"{"type":"login_item_set","enabled":1}"#,
+        r#"{"type":"login_item_set","enabled":null}"#,
+        r#"{"type":"login_item_set","enabled":true,"path":"/tmp/x.app"}"#,
+        r#"{"type":"onboarding_reset"}"#,
+        r#"{"type":"login_item"}"#,
+    ] {
+        assert!(ipc::parse(bad).is_err(), "accepted: {bad}");
+    }
+    // Same size cap as every other non-setup message.
+    let big = format!(
+        r#"{{"type":"login_item_set","enabled":true,"_":"{}"}}"#,
+        "x".repeat(MAX_MESSAGE_LEN)
+    );
     assert!(ipc::parse(&big).is_err());
 }

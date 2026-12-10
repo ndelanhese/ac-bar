@@ -32,6 +32,24 @@ pub enum IpcMsg {
     SetupLoadRemotes(RemotesRequest),
     /// Reply `onSetupResult`; on success the service is rebuilt and `onState` follows.
     SetupSave(SaveRequest),
+    /// Settings / onboarding: reply `onLoginItem({status, err})`, read from the system now.
+    LoginItemGet,
+    /// Reply `onLoginItem({status, err})` with the status read back after the change.
+    LoginItemSet(LoginItemSet),
+    /// Opens System Settings > General > Login Items (no reply).
+    LoginItemOpenSettings,
+    /// Reply `onOnboarding({done})`.
+    OnboardingGet,
+    /// Welcome finished or skipped: persist it (no reply).
+    OnboardingComplete,
+    /// Reply `onProbe({ok: "reachable"|"asked"} | {err})`.
+    LocalNetworkProbe,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoginItemSet {
+    pub enabled: bool,
 }
 
 impl IpcMsg {
@@ -46,6 +64,12 @@ impl IpcMsg {
             IpcMsg::SetupClose => "setup_close",
             IpcMsg::SetupLoadRemotes(_) => "setup_load_remotes",
             IpcMsg::SetupSave(_) => "setup_save",
+            IpcMsg::LoginItemGet => "login_item_get",
+            IpcMsg::LoginItemSet(_) => "login_item_set",
+            IpcMsg::LoginItemOpenSettings => "login_item_open_settings",
+            IpcMsg::OnboardingGet => "onboarding_get",
+            IpcMsg::OnboardingComplete => "onboarding_complete",
+            IpcMsg::LocalNetworkProbe => "local_network_probe",
         }
     }
 }
