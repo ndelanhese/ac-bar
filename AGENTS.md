@@ -29,15 +29,19 @@ Status: alpha. Unit and integration tested; not yet verified against real hardwa
 | `src/config.rs` | `~/.config/ac-bar/config.toml` loader/validator (never holds secrets, written `0600`) |
 | `src/secrets.rs` | Keychain access via `keyring-core` (service `ac-bar`) |
 | `src/setup.rs` | Guided setup backend (validation, save, load remotes) |
-| `src/store.rs` | `~/.config/ac-bar/state.json`: last sent state of IR ACs |
+| `src/store.rs` | `~/.config/ac-bar/state.json`: last sent state of IR ACs; `write_private` (atomic, `0600`) |
+| `src/prefs.rs` | `~/.config/ac-bar/prefs.json`: app preferences (`onboarding_done`); never settings or secrets |
+| `src/login_item.rs` | Start at login: `LoginItem` seam over `SMAppService.mainApp`, `FakeLoginItem` for tests/demo |
 | `src/net.rs`, `src/diagnose.rs` | VPN-aware networking (interface binding, failure classification) and `ac-bar diagnose` |
 | `src/i18n.rs`, `locales/*.json` | Locale detection and dictionaries shared by Rust and the UI |
 | `src/popover.rs`, `src/ipc.rs`, `src/demo.rs` | Popover placement, IPC message types, demo backend |
 | `ui/` | Popover UI; host contract in `ui/README.md` |
 | `tests/` | Rust integration tests; `tests/js/` Node UI tests; `tests/fixtures/` dummy vectors |
 | `examples/` | Manual smoke tests against real hardware (never run in CI) |
-| `scripts/bundle.sh` | Builds `target/bundle/ac-bar.app` (ad-hoc signed) |
-| `tools/` | Python generators for test vectors and the tray icon |
+| `scripts/bundle.sh` | Builds `target/bundle/ac-bar.app` (ad-hoc signed; `TARGETS=...` for a universal binary) |
+| `scripts/make-dmg.sh` | Universal app + drag-to-Applications DMG + `.sha256` in `target/dmg/` |
+| `.github/workflows/release.yml` | Tag `vX.Y.Z` -> DMG, attestation, GitHub Release (no secrets); see `docs/RELEASING.md` |
+| `tools/` | Python generators for test vectors, the tray icon and the app icon (`assets/AppIcon.icns`) |
 | `docs/` | Design spec, plan, UI screenshots |
 
 ## Commands
@@ -51,6 +55,7 @@ cargo clippy --all-targets -- -D warnings    # must be clean
 cargo fmt --check                            # must be clean
 node --test tests/js/*.test.mjs              # UI logic tests (Node 20+, no npm deps)
 scripts/bundle.sh                            # release .app in target/bundle/
+TARGETS=aarch64-apple-darwin scripts/make-dmg.sh   # DMG for the host arch (universal needs both targets)
 AC_BAR_EXIT_AFTER_MS=3000 cargo run -- --demo   # launch smoke: quits after 3 s
 ```
 
@@ -58,7 +63,8 @@ Other env flags: `AC_BAR_DEBUG=1` (logs IPC/focus event kinds, never values),
 `AC_BAR_SHOW_ON_START=1` (opens the popover at launch).
 
 Before you finish a change, run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
-`cargo test` and the Node tests. CI runs the same plus `scripts/bundle.sh` on `macos-latest`.
+`cargo test` and the Node tests. CI runs the same plus a host-arch `scripts/make-dmg.sh` smoke and
+a workflow lint on `macos-latest`.
 
 ## Architecture invariants (do not break)
 
@@ -87,6 +93,28 @@ Before you finish a change, run `cargo fmt --check`, `cargo clippy --all-targets
   consistent between the app and `diagnose`.
 - **Main thread.** tray-icon and the webview are created on the main thread after the tao
   event loop starts. Do not block the main thread on I/O.
+- **Login item seam.** Start at login goes only through the `LoginItem` trait
+  (`src/login_item.rs`). The status is read from macOS on every `login_item_get` (Settings or the
+  welcome opening), never cached: the user can change it in System Settings. Calls run on a
+  blocking thread (XPC). Errors are `ErrorInfo` with `login_item_*` detail tokens
+  (`login_item::DETAIL_TOKENS`), never `NSError` text. `bundle_check` refuses `cargo run` and
+  copies running from a disk image or App Translocation. **Tests and `--demo` must never
+  register a real login item**: use `FakeLoginItem`; do not run the real bundle's Start at login
+  on a development Mac.
+- **Onboarding prefs.** "Welcome finished" lives in `prefs.json` (`src/prefs.rs`), not in
+  `config.toml` and never with secrets: `0600`, atomic write, a corrupt file is moved to
+  `prefs.json.corrupt`. An unreadable file counts as done (never trap the user in the welcome).
+  `--demo` keeps it in memory. The step logic is pure (`onboardingReduce` in `ui/logic.js`).
+- **Local network probe.** `net::local_network_probe` sends one small mDNS question to
+  224.0.0.251:5353 out of a physical IPv4 interface (`IP_MULTICAST_IF`; the first send that goes
+  out ends it) per user click, so macOS shows its Local
+  Network alert (Apple TN3179: sending a UDP multicast is a local network operation). It must
+  **never** connect to a device (the Midea unit accepts one connection), reads no reply, and its
+  result (`asked`) never claims an AC is reachable. Never loop or retry on a timer; `--demo`
+  never probes.
+- **Release pipeline.** `release.yml` uses no secrets: the build job has a read-only token and
+  runs all project code; only the publish job (no project code) has `contents`/`id-token`/
+  `attestations` write. Keep secrets out of any step that runs `cargo`.
 
 ## i18n rules
 
@@ -131,5 +159,7 @@ Conventional Commits in English (`feat:`, `fix:`, `docs:`, `test:`, `chore:`, `s
 - Proxy auto-configuration (PAC) and proxy exception lists are not evaluated.
 - A VPN policy that firewalls local network access cannot be bypassed.
 - Ad-hoc signed builds may re-prompt for Keychain and Local Network access after a rebuild.
+- Releases are ad-hoc signed and not notarized (no Apple Developer account): users approve the
+  first launch once in System Settings > Privacy & Security > Open Anyway.
 - Temperatures are whole degrees Celsius, 16 to 30.
 - Not yet verified against real Midea/Tuya hardware or a real corporate VPN.

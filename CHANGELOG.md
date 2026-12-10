@@ -23,3 +23,17 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   proxy for Tuya, classified network errors with hints, and the `ac-bar diagnose` command.
 - English and Brazilian Portuguese UI with locale parity and hardcoded-string lint tests.
 - `--demo` mode with three fake ACs; `scripts/bundle.sh` to build an ad-hoc signed `.app`.
+- First-run welcome in the popover (opens by itself on the very first launch): what the app
+  does, Start at login, a Local Network access request with VPN-aware hints, and a hand-off to
+  setup. Skippable, and available again from Settings > Run welcome again.
+- Start at login through `SMAppService` (macOS 13+), with a Settings switch that always shows
+  the state from macOS, a link to Login Items & Extensions when approval is needed, and typed errors.
+- App icon, universal (Apple silicon + Intel) app bundle and `scripts/make-dmg.sh` for a
+  drag-to-Applications disk image with a SHA-256 file.
+- Release workflow: tag `vX.Y.Z` to publish the ad-hoc signed DMG on GitHub Releases with a
+  build provenance attestation; install, first-open and uninstall steps in the README and
+  `docs/RELEASING.md`.
+
+### Changed
+
+- `state.json` is now written with `0600` permissions, like `config.toml` and `prefs.json`.

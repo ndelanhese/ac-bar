@@ -394,3 +394,80 @@ fn issuer_common_name_strips_control_chars_and_caps_length() {
     let long = net::issuer_common_name(&cert(&[b'A'; 100])).unwrap();
     assert_eq!(long.chars().count(), 80);
 }
+
+// ---------- Local network probe (onboarding) ----------
+
+use net::ProbeOutcome;
+use std::net::Ipv4Addr;
+
+#[test]
+fn probe_sends_from_each_physical_ipv4_interface_never_to_a_device() {
+    let list = vec![
+        iface("lo0", 1, "127.0.0.1", 8),
+        iface("utun3", 30, "10.8.0.2", 24),
+        iface("en0", 7, "192.168.1.10", 24),
+        iface("en7", 9, "10.20.0.5", 16),
+        iface("en8", 11, "169.254.3.4", 16),
+        iface("en0", 7, "fe80::1", 64),
+    ];
+    // Only physical IPv4 sources; the destination is always the mDNS group, never a device, so
+    // the probe can never take the Midea unit's single connection.
+    let want: Vec<Ipv4Addr> = ["192.168.1.10", "10.20.0.5", "169.254.3.4"]
+        .iter()
+        .map(|a| a.parse().unwrap())
+        .collect();
+    assert_eq!(net::probe_sources(&list), want);
+    assert_eq!(
+        net::MDNS_GROUP,
+        "224.0.0.251:5353"
+            .parse::<std::net::SocketAddrV4>()
+            .unwrap()
+    );
+    // VPN only: nothing to send from.
+    assert!(net::probe_sources(&list[..2]).is_empty());
+}
+
+#[test]
+fn probe_query_is_a_minimal_valid_mdns_question() {
+    let q = net::mdns_probe_query();
+    // Header: id 0, flags 0 (standard query), 1 question, no answers/authority/additional.
+    assert_eq!(&q[..12], &[0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+    // QNAME labels end in "local" + root, then QTYPE PTR (12), QCLASS IN (1).
+    let (name, tail) = q[12..].split_at(q.len() - 12 - 4);
+    assert_eq!(tail, &[0, 12, 0, 1]);
+    assert!(name.ends_with(b"\x05local\x00"));
+    let mut i = 0;
+    while name[i] != 0 {
+        i += 1 + usize::from(name[i]);
+    }
+    assert_eq!(i, name.len() - 1, "labels must tile the name exactly");
+    assert!(q.len() < 64);
+}
+
+#[test]
+fn probe_send_is_informational_and_failures_are_typed() {
+    // Loopback has a multicast route on macOS: the datagram is sent and the answer is only "asked".
+    assert_eq!(
+        net::local_network_probe(&[Ipv4Addr::LOCALHOST]),
+        Ok(ProbeOutcome::Asked)
+    );
+    assert_eq!(serde_json::to_value(ProbeOutcome::Asked).unwrap(), "asked");
+    // A source address this Mac does not own: the send fails, typed, never a claim about the AC.
+    let e = net::local_network_probe(&["192.0.2.1".parse().unwrap()]).unwrap_err();
+    assert_eq!(e.code, ac_bar::model::ErrorCode::Unreachable);
+    assert_eq!(e.detail.as_deref(), Some("no_route"));
+    // Nothing to send from.
+    let e = net::local_network_probe(&[]).unwrap_err();
+    assert_eq!(e.detail.as_deref(), Some("no_local_network"));
+}
+
+#[test]
+fn probe_failure_is_a_typed_unreachable_error() {
+    let e = net::probe_error(&io::Error::from_raw_os_error(65)); // EHOSTUNREACH
+    assert_eq!(e.code, ac_bar::model::ErrorCode::Unreachable);
+    assert_eq!(e.detail.as_deref(), Some("no_route"));
+    let e = net::probe_error(&io::Error::from_raw_os_error(1)); // EPERM: Local Network denied
+    assert_eq!(e.detail.as_deref(), Some("no_route"));
+    let e = net::probe_error(&io::Error::other("x"));
+    assert_eq!(e.detail, None);
+}

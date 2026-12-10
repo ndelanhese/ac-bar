@@ -10,6 +10,10 @@
 //   remotes=        slow | fail | auth | none  (Load remotes reply)
 //   save=           fail (token_length) | keychain (no_storage_access) | slow
 //   banner=         demo | config | keychain  (setup banner; keychain = secret states unknown)
+//   onboarding=1    first run: the welcome screens open at load
+//   login=          enabled | requires_approval (after set) | denied (set fails) | unbundled
+//                   (default: not registered; set succeeds)
+//   probe=          asked (default) | denied (no_route) | timeout | nolan | slow
 // window.__mock.sent holds every message the UI posted (for counting debounced commands).
 (function () {
   if (window.ipc) return;
@@ -60,6 +64,14 @@
     demo: params.get('banner') === 'demo',
   };
   const remotesMode = params.get('remotes') || '';
+  const loginMode = params.get('login') || '';
+  const probeMode = params.get('probe') || 'asked';
+  // requires_approval: what macOS answers once the app is registered but not yet allowed.
+  let loginStatus = loginMode === 'enabled' ? 'enabled' : loginMode === 'unbundled' ? 'not_found' : 'not_registered';
+  function loginReply(err) {
+    if (loginMode === 'unbundled') return { status: 'not_found', err: { code: 'io', detail: 'login_item_not_bundled' } };
+    return { status: loginStatus, err: err || null };
+  }
   const saveMode = params.get('save') || '';
 
   const ACCENTS = { a: 'á', e: 'é', i: 'î', o: 'ö', u: 'ü', c: 'ç', n: 'ñ', s: 'š', A: 'Å', E: 'É', O: 'Ø' };
@@ -80,6 +92,8 @@
   }
 
   let initialized = false;
+  let markReady;
+  const ready = new Promise(function (r) { markReady = r; });
   async function init() {
     const want = params.get('lang') || (navigator.language.toLowerCase().startsWith('pt') ? 'pt-BR' : 'en');
     const load = function (tag) {
@@ -89,6 +103,7 @@
     let dict = want === 'en' ? en : await load(want);
     if (params.get('pseudo') === '1') dict = pseudo(dict);
     window.acbar.onInit({ locale: want, dict: dict, fallbackDict: en });
+    markReady();
   }
 
   function reply(fn, ms) {
@@ -127,6 +142,29 @@
         Object.keys(msg.secrets).forEach(function (k) { setupView.secrets[k] = 'set'; });
         window.acbar.onSetupResult({ ok: true });
       }, saveMode === 'slow' ? 60000 : 700);
+    } else if (msg.type === 'onboarding_get') {
+      const first = params.get('onboarding') === '1';
+      // After onInit (the locale must be loaded before the welcome text renders).
+      ready.then(function () { reply(function () { window.acbar.onOnboarding({ done: !first }); }, 50); });
+    } else if (msg.type === 'login_item_get') {
+      reply(function () { window.acbar.onLoginItem(loginReply()); }, 80);
+    } else if (msg.type === 'login_item_set') {
+      reply(function () {
+        if (loginMode === 'denied') return window.acbar.onLoginItem(loginReply({ code: 'io', detail: 'login_item_denied' }));
+        const on = loginMode === 'requires_approval' ? 'requires_approval' : 'enabled';
+        loginStatus = msg.enabled ? on : 'not_registered';
+        window.acbar.onLoginItem(loginReply());
+      }, 450);
+    } else if (msg.type === 'local_network_probe') {
+      reply(function () {
+        const r = {
+          asked: { ok: 'asked' },
+          denied: { err: { code: 'unreachable', detail: 'no_route' } },
+          timeout: { err: { code: 'unreachable', detail: 'connect_timeout' } },
+          nolan: { err: { code: 'unreachable', detail: 'no_local_network' } },
+        }[probeMode];
+        if (r) window.acbar.onProbe(r);
+      }, probeMode === 'slow' ? 60000 : 900);
     } else if (msg.type === 'hide') {
       window.acbar.onHide();
     } else if (msg.type === 'command') {

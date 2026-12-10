@@ -64,6 +64,13 @@
     <symbol id="i-eye-off" viewBox="0 0 24 24">
       <path d="M3 3l18 18M10.6 5.6A9.6 9.6 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a17 17 0 0 1-2.6 3.4M6.6 6.6C3.9 8.4 2.5 12 2.5 12S6 18.5 12 18.5c1.6 0 3-.4 4.3-1.1M9.9 9.9a3 3 0 0 0 4.2 4.2"/>
     </symbol>
+    <symbol id="i-power" viewBox="0 0 24 24">
+      <path d="M12 3v8.5M7.05 6.3a7.5 7.5 0 1 0 9.9 0"/>
+    </symbol>
+    <symbol id="i-network" viewBox="0 0 24 24">
+      <path d="M3.5 10.5L12 3.5l8.5 7"/>
+      <path d="M8.6 14.6a4.8 4.8 0 0 1 6.8 0M6.3 12.2a8.1 8.1 0 0 1 11.4 0M12 18.5h.01"/>
+    </symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
     <symbol id="i-remote" viewBox="0 0 24 24">
       <rect x="7" y="2.5" width="10" height="19" rx="3"/>
@@ -99,6 +106,40 @@
     </section>
    </div>
 
+   <section class="view view-onboarding" id="view-onboarding" hidden data-i18n-aria-label="onboarding.label">
+    <header class="ob-head">
+      <button class="icon-btn" id="ob-back" type="button" data-i18n-aria-label="onboarding.back" data-i18n-title="onboarding.back">
+        <svg class="icon" aria-hidden="true"><use href="#i-back"/></svg>
+      </button>
+      <ol class="ob-dots" id="ob-dots" aria-hidden="true"><li></li><li></li><li></li><li></li></ol>
+      <button class="text-btn" id="ob-skip" type="button"><span data-i18n="onboarding.skip"></span></button>
+    </header>
+    <div class="ob-body" id="ob-body">
+      <div class="ob-step" id="ob-step">
+        <span class="ob-tile" id="ob-tile"><svg class="icon" aria-hidden="true"><use id="ob-icon" href="#i-cool"/></svg></span>
+        <p class="ob-progress" id="ob-progress"></p>
+        <h1 class="ob-title" id="ob-title" tabindex="-1"></h1>
+        <p class="ob-text" id="ob-text"></p>
+        <p class="ob-note" id="ob-note" hidden></p>
+      </div>
+      <div class="ob-result" id="ob-result" role="status" aria-live="polite">
+        <p class="ob-result-text" id="ob-result-text"></p>
+        <p class="ob-result-hint" id="ob-result-hint" hidden></p>
+        <button class="pill-btn" id="ob-open-login" type="button" hidden>
+          <svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>
+          <span data-i18n="login.open_settings"></span>
+        </button>
+      </div>
+    </div>
+    <footer class="ob-foot">
+      <button class="text-btn" id="ob-secondary" type="button"><span id="ob-secondary-label"></span></button>
+      <button class="primary-btn" id="ob-primary" type="button">
+        <span class="spinner" aria-hidden="true"></span>
+        <span id="ob-primary-label"></span>
+      </button>
+    </footer>
+   </section>
+
    <form class="view view-setup" id="view-setup" hidden novalidate>
     <header class="head">
       <button class="icon-btn" id="setup-back" type="button" data-i18n-aria-label="setup.back" data-i18n-title="setup.back">
@@ -112,6 +153,31 @@
 
     <div class="setup-body" id="setup-body">
       <p class="banner" id="setup-banner" role="status" hidden></p>
+
+      <fieldset class="group">
+        <legend class="group-title" data-i18n="settings.general.title"></legend>
+        <div class="group-box">
+          <div class="frow login-row">
+            <div class="login-line">
+              <span class="f-label" id="login-label" data-i18n="settings.login.label"></span>
+              <button class="switch" id="login-switch" type="button" role="switch" aria-checked="false" aria-labelledby="login-label" aria-describedby="login-note">
+                <span class="switch-thumb"></span>
+              </button>
+            </div>
+            <p class="f-hint login-note" id="login-note" role="status" aria-live="polite" hidden></p>
+            <button class="pill-btn login-open" id="login-open" type="button" hidden>
+              <svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>
+              <span data-i18n="login.open_settings"></span>
+            </button>
+          </div>
+          <div class="frow">
+            <button class="pill-btn welcome-again" id="welcome-again" type="button">
+              <svg class="icon" aria-hidden="true"><use href="#i-info"/></svg>
+              <span data-i18n="settings.welcome_again"></span>
+            </button>
+          </div>
+        </div>
+      </fieldset>
       <p class="setup-intro" data-i18n="setup.intro"></p>
 
       <fieldset class="group">
@@ -292,6 +358,7 @@
   <script src="i18n.js"></script>
   <script src="logic.js"></script>
   <script src="setup.js"></script>
+  <script src="onboarding.js"></script>
   <script src="mock.js"></script>
   <script src="app.js"></script>
 </body>

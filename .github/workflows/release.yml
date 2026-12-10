@@ -1,0 +1,137 @@
+name: Release
+
+# Tag vX.Y.Z (equal to the Cargo.toml version) -> universal, ad-hoc signed DMG + SHA-256, build
+# provenance attestation and a GitHub Release. Manual runs (workflow_dispatch) are dry runs: they
+# build and upload the DMG as a workflow artifact only.
+#
+# No secrets are used: the project ships ad-hoc signed builds and users approve the first launch
+# once (README > Install). Building runs in a job with a read-only token; only the small publish
+# job, which runs no project code, can write.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: build dmg
+    runs-on: macos-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Pinned by commit (the action has no version tags; `stable` is a moving branch).
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-10
+        with:
+          toolchain: stable
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      # No build cache on purpose: release artifacts are built from a clean state.
+
+      - name: Check tag matches Cargo.toml version
+        if: github.event_name == 'push'
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match Cargo.toml version $version (expected v$version)"
+            exit 1
+          fi
+
+      - name: Tests
+        run: cargo test --locked
+
+      - name: Build universal DMG
+        run: scripts/make-dmg.sh
+
+      - name: Verify
+        run: |
+          dmg=$(ls target/dmg/*.dmg)
+          (cd target/dmg && shasum -a 256 -c ./*.sha256)
+          mnt=$(mktemp -d)
+          trap 'hdiutil detach "$mnt" >/dev/null 2>&1 || true' EXIT
+          hdiutil attach -readonly -nobrowse -mountpoint "$mnt" "$dmg" >/dev/null
+          lipo -info "$mnt/ac-bar.app/Contents/MacOS/ac-bar" | grep -q 'x86_64 arm64\|arm64 x86_64'
+          codesign --verify --strict --deep --verbose=2 "$mnt/ac-bar.app"
+          codesign -dv "$mnt/ac-bar.app" 2>&1 | grep -E '^(Identifier|Format|Signature)='
+          # Hard gate without a GUI session: the shipped binary starts and runs.
+          "$mnt/ac-bar.app/Contents/MacOS/ac-bar" diagnose >/dev/null
+
+      # The GUI launch needs a window server session, which a runner may not have.
+      - name: Demo launch from the DMG (GUI, best effort)
+        continue-on-error: true
+        run: |
+          mnt=$(mktemp -d)
+          trap 'hdiutil detach "$mnt" >/dev/null 2>&1 || true' EXIT
+          hdiutil attach -readonly -nobrowse -mountpoint "$mnt" target/dmg/*.dmg >/dev/null
+          AC_BAR_EXIT_AFTER_MS=3000 "$mnt/ac-bar.app/Contents/MacOS/ac-bar" --demo
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ac-bar-dmg
+          path: |
+            target/dmg/*.dmg
+            target/dmg/*.dmg.sha256
+          if-no-files-found: error
+
+  publish:
+    name: attest and release
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the GitHub Release
+      id-token: write # Sigstore certificate for the attestation
+      attestations: write # store the attestation
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: ac-bar-dmg
+          path: dist
+
+      - name: Verify checksum
+        run: cd dist && sha256sum -c ./*.sha256
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/*.dmg
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          # Notes: the CHANGELOG section for this version, else GitHub's generated notes.
+          awk -v v="$version" '
+            $0 ~ "^## \\[" v "\\]" { on = 1; next }
+            on && /^## \[/ { exit }
+            on { print }
+          ' CHANGELOG.md >"$RUNNER_TEMP/notes.md"
+          notes=(--generate-notes)
+          if grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then notes=(--notes-file "$RUNNER_TEMP/notes.md"); fi
+          pre=()
+          case "$version" in 0.* | *-*) pre=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/*.dmg dist/*.dmg.sha256 \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "ac-bar $version" "${notes[@]}" "${pre[@]}"

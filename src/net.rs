@@ -310,3 +310,95 @@ pub fn issuer_common_name(der: &[u8]) -> Option<String> {
     }
     None
 }
+
+// ---------- Local network probe (onboarding) ----------
+//
+// macOS 15+ shows the Local Network alert the first time the app does a local network operation
+// (Apple TN3179). There is no API to ask for it or to read the grant, so the probe performs one
+// harmless operation: it sends one small mDNS question to the multicast group 224.0.0.251:5353
+// out of a physical IPv4 interface (IP_MULTICAST_IF, so a VPN cannot take it; the first send that
+// goes out ends it). TN3179 lists "Sending a UDP multicast" as a local network
+// operation and all multicast addresses as local network addresses. Nothing is sent to any device
+// (the Midea unit accepts one connection at a time and must stay free), no reply is read, and the
+// result never says whether an AC is reachable: the normal refresh judges that.
+
+/// The mDNS multicast group and port (RFC 6762).
+pub const MDNS_GROUP: std::net::SocketAddrV4 =
+    std::net::SocketAddrV4::new(std::net::Ipv4Addr::new(224, 0, 0, 251), 5353);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProbeOutcome {
+    /// The operation that shows the alert ran; whether the user allowed it is unknowable.
+    Asked,
+}
+
+/// One PTR question for a service type nobody advertises (`_ac-bar-probe._udp.local`), so no
+/// device has anything to answer.
+pub fn mdns_probe_query() -> Vec<u8> {
+    let mut q = vec![0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+    for label in ["_ac-bar-probe", "_udp", "local"] {
+        q.push(label.len() as u8);
+        q.extend_from_slice(label.as_bytes());
+    }
+    q.extend_from_slice(&[0, 0, 12, 0, 1]);
+    q
+}
+
+/// IPv4 addresses of the up, physical interfaces (no loopback, VPN or virtual), in order: the
+/// probe sends out of these, so a VPN route cannot swallow it.
+pub fn probe_sources(ifaces: &[Iface]) -> Vec<std::net::Ipv4Addr> {
+    ifaces
+        .iter()
+        .filter(|i| i.up && !is_tunnel_or_virtual(i))
+        .filter_map(|i| match i.addr {
+            IpAddr::V4(a) => Some(a),
+            IpAddr::V6(_) => None,
+        })
+        .collect()
+}
+
+/// Typed error for a failed probe send; the UI shows the LAN hint for the token. EPERM is what a
+/// socket gets when Local Network access is denied.
+pub fn probe_error(e: &io::Error) -> crate::model::ErrorInfo {
+    let detail = if e.raw_os_error() == Some(1) {
+        Some(NO_ROUTE)
+    } else {
+        classify_io_error(e)
+    };
+    crate::model::ErrorInfo {
+        code: crate::model::ErrorCode::Unreachable,
+        detail: detail.map(Into::into),
+    }
+}
+
+fn send_mdns(src: std::net::Ipv4Addr, query: &[u8]) -> io::Result<()> {
+    let sock = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, None)?;
+    sock.set_multicast_if_v4(&src)?;
+    sock.set_multicast_ttl_v4(1)?;
+    sock.send_to(query, &SocketAddr::V4(MDNS_GROUP).into())?;
+    Ok(())
+}
+
+/// Sends the mDNS question out of the sources in order and stops at the first that goes out.
+/// Bounded: at most one datagram per interface, no retry, no reply awaited. `Asked` if a send went
+/// out, else the last error, typed.
+pub fn local_network_probe(
+    sources: &[std::net::Ipv4Addr],
+) -> Result<ProbeOutcome, crate::model::ErrorInfo> {
+    let query = mdns_probe_query();
+    let mut last = None;
+    for &src in sources {
+        match send_mdns(src, &query) {
+            Ok(()) => return Ok(ProbeOutcome::Asked),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(match last {
+        Some(e) => probe_error(&e),
+        None => crate::model::ErrorInfo {
+            code: crate::model::ErrorCode::Unreachable,
+            detail: Some("no_local_network".into()),
+        },
+    })
+}

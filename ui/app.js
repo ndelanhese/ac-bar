@@ -1,8 +1,10 @@
 // Popover controller: renders AcView[] from the host and posts IPC messages back.
 // Host -> JS: window.acbar.onInit / onState / onError / onShow (every show) / onHide (every
-// hide) / setSolidSurface, plus the setup replies onSetup / onRemotes / onSetupResult.
+// hide) / setSolidSurface, the setup replies onSetup / onRemotes / onSetupResult, and the
+// onboarding ones onOnboarding / onLoginItem / onProbe.
 // JS -> host: window.ipc.postMessage(JSON.stringify(msg)); get_state, command, hide, resize
-// (natural content height, see ui/README.md) and the setup_* messages (ui/setup.js).
+// (natural content height, see ui/README.md), the setup_* messages (ui/setup.js) and the
+// onboarding_* / login_item_* / local_network_probe messages (ui/onboarding.js).
 (function () {
   const L = window.acbarLogic;
   const t = window.i18n.t;
@@ -19,6 +21,8 @@
     viewMain: document.getElementById('view-main'),
     viewSetup: document.getElementById('view-setup'),
     setupBody: document.getElementById('setup-body'),
+    viewOnboarding: document.getElementById('view-onboarding'),
+    obBody: document.getElementById('ob-body'),
     settings: document.getElementById('settings'),
   };
 
@@ -41,12 +45,13 @@
   // view's scroller scrolls, so report the natural height (what it hides added back).
   const heights = L.createHeightReporter(post);
   function measure() {
-    const sc = view === 'setup' ? els.setupBody : els.list;
+    const sc = view === 'setup' ? els.setupBody : view === 'onboarding' ? els.obBody : els.list;
     heights.report(els.popover.offsetHeight - sc.clientHeight + sc.scrollHeight);
   }
   const sizeObserver = new ResizeObserver(measure);
   sizeObserver.observe(els.popover);
   Array.prototype.forEach.call(els.setupBody.children, function (c) { sizeObserver.observe(c); });
+  Array.prototype.forEach.call(els.obBody.children, function (c) { sizeObserver.observe(c); });
 
   const debouncer = L.createTempDebouncer(function (ac, value) {
     // Fold the sent value into the host copy so the number does not snap back before the reply.
@@ -326,22 +331,25 @@
     },
   });
 
+  // Depth order: list < setup; onboarding sits in front of both (it hands off to setup).
+  const VIEWS = { main: 0, setup: 1, onboarding: 2 };
   function showView(next) {
     if (view === next) return;
+    const fwd = VIEWS[next] > VIEWS[view] || (view === 'onboarding' && next === 'setup');
     view = next;
-    const enter = next === 'setup' ? els.viewSetup : els.viewMain;
-    const leave = next === 'setup' ? els.viewMain : els.viewSetup;
-    leave.hidden = true;
-    enter.hidden = false;
+    const all = { main: els.viewMain, setup: els.viewSetup, onboarding: els.viewOnboarding };
+    Object.keys(all).forEach(function (k) { all[k].hidden = k !== next; });
+    const enter = all[next];
     enter.classList.remove('enter-fwd', 'enter-back');
     void enter.offsetWidth;
-    enter.classList.add(next === 'setup' ? 'enter-fwd' : 'enter-back');
+    enter.classList.add(fwd ? 'enter-fwd' : 'enter-back');
     measure();
   }
 
   function openSetup() {
     showView('setup');
     setup.open();
+    onboarding.refreshLogin();
     document.getElementById('setup-heading').focus();
   }
 
@@ -351,6 +359,24 @@
     els.settings.focus();
     post({ type: 'setup_close' });
     post({ type: 'get_state' });
+  }
+
+  const onboarding = window.acbarOnboarding.create({
+    post: post,
+    measure: function () { requestAnimationFrame(measure); },
+    onExit: function (exit) {
+      if (exit === 'setup') return openSetup();
+      showView('main');
+      els.settings.focus();
+      post({ type: 'get_state' });
+    },
+  });
+
+  function openOnboarding() {
+    if (view === 'setup') post({ type: 'setup_close' });
+    showView('onboarding');
+    onboarding.start();
+    onboarding.focus();
   }
 
   // "sent 3 minutes ago" stays honest while the popover is open (stopped while hidden).
@@ -397,6 +423,7 @@
   els.settings.addEventListener('click', openSetup);
   document.getElementById('empty-setup').addEventListener('click', openSetup);
   document.getElementById('setup-back').addEventListener('click', closeSetup);
+  document.getElementById('welcome-again').addEventListener('click', openOnboarding);
   startTicker();
 
   window.acbar = {
@@ -407,6 +434,7 @@
       window.i18n.applyDom(document);
       window.acbar.setSolidSurface(!!p.solidSurface);
       setup.relabel();
+      onboarding.relabel();
       render();
     },
     // Vibrancy failed or "Reduce transparency" is on: use the opaque surface.
@@ -435,7 +463,8 @@
       post({ type: 'get_state' });
       // The host forgets the open setup view on hide: re-register it so a service build
       // that finishes while it is showing refreshes the secret states (form edits are kept).
-      if (view === 'setup') post({ type: 'setup_get' });
+      // The login item state may have changed in System Settings meanwhile: read it again too.
+      L.showRequests(view).forEach(post);
     },
     // The host calls this each time it hides the window (Esc, blur, hide message). A
     // pending temperature is sent now rather than left to a timer in a hidden WebView.
@@ -447,9 +476,16 @@
     onSetup: function (v) { setup.onSetup(v); },
     onRemotes: function (r) { setup.onRemotes(r); },
     onSetupResult: function (r) { setup.onSetupResult(r); },
+    onLoginItem: function (r) { onboarding.onLoginItem(r); },
+    onProbe: function (r) { onboarding.onProbe(r); },
+    // First run (done: false): the welcome screens replace the list until finished or skipped.
+    onOnboarding: function (r) {
+      if (r && r.done === false && view === 'main') openOnboarding();
+    },
   };
 
   window.i18n.applyDom(document);
   render();
   post({ type: 'get_state' });
+  post({ type: 'onboarding_get' });
 })();

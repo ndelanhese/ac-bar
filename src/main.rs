@@ -14,6 +14,9 @@
 //! `Arc` replacement: work already running on the old service finishes on it, and snapshots
 //! taken from an older service are dropped (generation check).
 //!
+//! First run: when `prefs.json` says the welcome was never finished, the popover opens by itself
+//! (no Dock icon) and the UI shows the welcome screens (`onboarding_get`).
+//!
 //! Subcommand: `ac-bar diagnose` prints a network report (VPN troubleshooting) and exits; no GUI.
 //! Flags: `--demo` (fake in-memory ACs; never touches the Keychain or config.toml). Env: `AC_BAR_EXIT_AFTER_MS=<n>` exits after n ms,
 //! `AC_BAR_SHOW_ON_START=1` opens the popover at launch, `AC_BAR_DEBUG=1` logs IPC/focus
@@ -21,8 +24,10 @@
 use ac_bar::config::Config;
 use ac_bar::i18n::{self, Locale};
 use ac_bar::ipc::{self, js_call, IpcMsg};
+use ac_bar::login_item::{self, FakeLoginItem, LoginItem, LoginItemStatus, SystemLoginItem};
 use ac_bar::model::{Command, ErrorCode, ErrorInfo};
 use ac_bar::popover::{self, CachedPush, PageState, Rect, Size, WIDTH};
+use ac_bar::prefs::Prefs;
 use ac_bar::secrets;
 use ac_bar::service::{guarded, AcView, Service};
 use ac_bar::setup::{self, SecretState, SecretStatus};
@@ -65,6 +70,7 @@ fn asset(path: &str) -> Option<(&'static str, &'static str)> {
         "/logic.js" => (include_str!("../ui/logic.js"), JS),
         "/i18n.js" => (include_str!("../ui/i18n.js"), JS),
         "/setup.js" => (include_str!("../ui/setup.js"), JS),
+        "/onboarding.js" => (include_str!("../ui/onboarding.js"), JS),
         _ => return None,
     })
 }
@@ -222,6 +228,10 @@ struct App {
     /// When to push cached views after commands (all commands done, no snapshot in flight).
     cached_push: CachedPush,
     debug: bool,
+    /// The real `SMAppService` login item, or an in-memory fake in demo mode.
+    login_item: Arc<dyn LoginItem>,
+    /// Demo mode keeps "welcome finished" in memory (never writes prefs.json).
+    demo_onboarding_done: bool,
 }
 
 impl App {
@@ -643,6 +653,79 @@ impl App {
         });
     }
 
+    /// Login item calls may block on XPC: always on a blocking thread, reply `onLoginItem`.
+    fn login_item(&self, enabled: Option<bool>) {
+        let (proxy, item) = (self.proxy.clone(), self.login_item.clone());
+        self.rt.spawn_blocking(move || {
+            let reply = match enabled {
+                Some(on) => login_item::set_reply(item.as_ref(), on),
+                None => login_item::reply(item.as_ref()),
+            };
+            if let Some(e) = reply.get("err").filter(|e| !e.is_null()) {
+                log(&format!("login_item_error detail={}", e["detail"]));
+            }
+            let _ = proxy.send_event(UserEvent::Call("onLoginItem", vec![reply]));
+        });
+    }
+
+    fn onboarding_get(&self) {
+        let proxy = self.proxy.clone();
+        if self.demo {
+            let reply = json!({ "done": self.demo_onboarding_done });
+            let _ = proxy.send_event(UserEvent::Call("onOnboarding", vec![reply]));
+            return;
+        }
+        self.rt.spawn_blocking(move || {
+            // An unreadable file counts as done: never trap the user in the welcome screens.
+            let done = Prefs::load(&Prefs::default_path()).map_or(true, |p| p.onboarding_done);
+            let _ = proxy.send_event(UserEvent::Call(
+                "onOnboarding",
+                vec![json!({ "done": done })],
+            ));
+        });
+    }
+
+    fn onboarding_complete(&mut self) {
+        if self.demo {
+            self.demo_onboarding_done = true;
+            return;
+        }
+        self.rt.spawn_blocking(|| {
+            let prefs = Prefs {
+                onboarding_done: true,
+            };
+            if let Err(e) = prefs.save(&Prefs::default_path()) {
+                log(&format!("prefs_error code={e}"));
+            }
+        });
+    }
+
+    /// One harmless local network operation (an mDNS multicast question, never a connection to a
+    /// device) so macOS shows its Local Network alert. Demo mode never touches the network.
+    fn local_network_probe(&self) {
+        let (proxy, demo) = (self.proxy.clone(), self.demo);
+        self.rt.spawn(async move {
+            let res = if demo {
+                tokio::time::sleep(Duration::from_millis(800)).await;
+                Ok(ac_bar::net::ProbeOutcome::Asked)
+            } else {
+                tokio::task::spawn_blocking(|| {
+                    let sources = ac_bar::net::probe_sources(&ac_bar::net::list_interfaces());
+                    ac_bar::net::local_network_probe(&sources)
+                })
+                .await
+                .unwrap_or(Err(ErrorInfo {
+                    code: ErrorCode::Io,
+                    detail: None,
+                }))
+            };
+            if let Err(e) = &res {
+                log(&format!("probe_error code={e}"));
+            }
+            let _ = proxy.send_event(UserEvent::Call("onProbe", vec![result_json(res)]));
+        });
+    }
+
     fn on_ipc(&mut self, raw: &str, target: &EventLoopWindowTarget<UserEvent>) {
         let msg = match ipc::parse(raw) {
             Ok(m) => m,
@@ -669,6 +752,15 @@ impl App {
             IpcMsg::SetupClose => self.page.setup_open = false,
             IpcMsg::SetupLoadRemotes(req) => self.setup_load_remotes(req),
             IpcMsg::SetupSave(req) => self.setup_save(req),
+            IpcMsg::LoginItemGet => self.login_item(None),
+            IpcMsg::LoginItemSet(req) => self.login_item(Some(req.enabled)),
+            IpcMsg::LoginItemOpenSettings => {
+                let item = self.login_item.clone();
+                self.rt.spawn_blocking(move || item.open_settings());
+            }
+            IpcMsg::OnboardingGet => self.onboarding_get(),
+            IpcMsg::OnboardingComplete => self.onboarding_complete(),
+            IpcMsg::LocalNetworkProbe => self.local_network_probe(),
             IpcMsg::Hide => {
                 self.hide();
                 // Give keyboard focus back to the app that had it before the popover.
@@ -797,6 +889,12 @@ fn main() {
         snap_queued: false,
         cached_push: CachedPush::default(),
         debug,
+        login_item: if demo {
+            Arc::new(FakeLoginItem::new(LoginItemStatus::NotRegistered))
+        } else {
+            Arc::new(SystemLoginItem::new())
+        },
+        demo_onboarding_done: true,
     };
     log(if demo {
         "started mode=demo"
@@ -814,14 +912,19 @@ fn main() {
                 app.build_tray(target);
                 app.build_app_menu();
                 // The tray count follows the first snapshot, requested by ServiceReady.
-                if std::env::var_os("AC_BAR_SHOW_ON_START").is_some() {
-                    // Delayed so the page has loaded and the status item has been laid out.
-                    let p = app.proxy.clone();
-                    std::thread::spawn(move || {
+                // No Dock icon: on the very first launch, open the popover so the welcome
+                // screens are seen. Delayed so the page has loaded and the status item has been
+                // laid out; the prefs file is read on that thread, not here.
+                let (p, demo) = (app.proxy.clone(), app.demo);
+                let forced = std::env::var_os("AC_BAR_SHOW_ON_START").is_some();
+                std::thread::spawn(move || {
+                    let first_run = !demo
+                        && Prefs::load(&Prefs::default_path()).is_ok_and(|p| !p.onboarding_done);
+                    if first_run || forced {
                         std::thread::sleep(Duration::from_millis(1500));
                         let _ = p.send_event(UserEvent::DebugShow);
-                    });
-                }
+                    }
+                });
             }
             Event::WindowEvent {
                 event: WindowEvent::Focused(focused),

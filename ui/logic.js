@@ -317,7 +317,94 @@
     return out;
   }
 
+  // ---------- Onboarding (welcome -> start at login -> local network -> setup hand-off) ----------
+
+  const ONBOARDING_STEPS = ['welcome', 'login', 'network', 'setup'];
+
+  function onboardingInit() {
+    return { step: 'welcome', login: null, loginErr: null, probe: 'idle', probeErr: null, done: false, exit: null };
+  }
+
+  // Pure reducer; unknown events and anything after `done` return the same object.
+  function onboardingReduce(s, ev) {
+    if (s.done) return s;
+    const i = ONBOARDING_STEPS.indexOf(s.step);
+    const to = function (patch) { return Object.assign({}, s, patch); };
+    switch (ev.type) {
+      case 'next':
+        return i < ONBOARDING_STEPS.length - 1 ? to({ step: ONBOARDING_STEPS[i + 1] }) : s;
+      case 'back':
+        return i > 0 ? to({ step: ONBOARDING_STEPS[i - 1] }) : s;
+      case 'not_now':
+        return s.step === 'login' ? to({ step: 'network' }) : s;
+      case 'skip':
+        return to({ done: true, exit: 'main' });
+      case 'finish':
+        return to({ done: true, exit: ev.setup ? 'setup' : 'main' });
+      case 'login_result':
+        return to({ login: ev.status || null, loginErr: ev.err || null });
+      case 'probe_start':
+        // One probe at a time; retrying is always a new click, never a loop.
+        return s.probe === 'busy' ? s : to({ probe: 'busy', probeErr: null });
+      case 'probe_result': {
+        if (s.probe !== 'busy') return s;
+        const r = ev.result || {};
+        // Informational only: the probe can say the alert was asked for, never that an AC answered.
+        return r.ok ? to({ probe: 'asked', probeErr: null }) : to({ probe: 'failed', probeErr: r.err || {} });
+      }
+      default:
+        return s;
+    }
+  }
+
+  function onboardingProgress(s) {
+    return { step: ONBOARDING_STEPS.indexOf(s.step) + 1, total: ONBOARDING_STEPS.length };
+  }
+
+  // What the primary button does on the current step.
+  function onboardingPrimary(s) {
+    if (s.step === 'welcome') return 'start';
+    if (s.step === 'login') return (s.login === 'enabled' || s.login === 'requires_approval') && !s.loginErr ? 'continue' : 'enable';
+    if (s.step === 'network') return s.probe === 'failed' ? 'retry' : s.probe === 'asked' ? 'continue' : 'allow';
+    return 'setup';
+  }
+
+  // Locale key of the line under a login item control (onboarding and Settings), or null.
+  function loginNote(status, err) {
+    if (err && err.detail) return 'error.detail.' + err.detail;
+    if (status === 'enabled') return 'login.status.enabled';
+    if (status === 'requires_approval') return 'login.status.requires_approval';
+    return null;
+  }
+
+  // Errors from the app copy itself (not a bundle, run from the disk image): nothing to toggle.
+  const LOGIN_CHECK_ERRORS = ['login_item_not_bundled', 'login_item_not_installed'];
+
+  // The Settings switch. `busy`: a read or a change is in flight; `want`: the value the user just
+  // asked for (shown right away, the reply has the truth). not_found without an error stays
+  // usable: macOS can report it before the first registration.
+  function loginSwitch(status, err, busy, want) {
+    const on = busy && typeof want === 'boolean' ? want : status === 'enabled' || status === 'requires_approval';
+    const blocked = !!(err && LOGIN_CHECK_ERRORS.indexOf(err.detail) >= 0);
+    return { on: on, disabled: !!busy || blocked };
+  }
+
+  // Requests to send each time the popover is shown, for the current view: the login item state
+  // can change in System Settings while the popover is hidden.
+  function showRequests(view) {
+    if (view === 'setup') return [{ type: 'setup_get' }, { type: 'login_item_get' }];
+    if (view === 'onboarding') return [{ type: 'login_item_get' }];
+    return [];
+  }
+
   window.acbarLogic = {
+    onboardingInit: onboardingInit,
+    onboardingReduce: onboardingReduce,
+    onboardingProgress: onboardingProgress,
+    onboardingPrimary: onboardingPrimary,
+    loginNote: loginNote,
+    loginSwitch: loginSwitch,
+    showRequests: showRequests,
     MIN_TEMP: MIN_TEMP,
     MAX_TEMP: MAX_TEMP,
     FANS: FANS,
