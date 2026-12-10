@@ -481,3 +481,25 @@ async fn cold_cache_set_temp_get_serializes_with_a_snapshot() {
     assert_eq!(fake.gets(), 2);
     assert!(!fake.overlapped.load(Ordering::SeqCst), "get/get overlapped on one AC");
 }
+
+#[tokio::test]
+async fn a_panicking_task_still_yields_a_reply() {
+    // The host's snapshot/command tasks run through `guarded`: a panic must still produce a
+    // reply, or `snap_in_flight` stays set and the popover never refreshes again.
+    use ac_bar::service::guarded;
+    assert_eq!(guarded(async { 7 }).await.unwrap(), 7);
+    let e = guarded(async {
+        panic!("boom");
+        #[allow(unreachable_code)]
+        ()
+    })
+    .await
+    .unwrap_err();
+    assert_eq!((e.code, e.detail.as_deref()), (ErrorCode::Io, Some("task_failed")));
+    // The snapshot reply for that case: every AC, each with the error.
+    let svc = service(vec![("a", Fake::ok()), ("b", Fake::ok())]);
+    let views = svc.failed_views(&e);
+    let ids: Vec<_> = views.iter().map(|v| v.id.as_str()).collect();
+    assert_eq!(ids, ["a", "b"]);
+    assert!(views.iter().all(|v| v.state.as_ref().unwrap_err() == &e));
+}

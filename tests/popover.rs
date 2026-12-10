@@ -122,3 +122,17 @@ fn locate_tray_handles_negative_origin_and_degenerate_input() {
     let (_, screen) = locate_tray(nan, &[(MAIN_2X.0, f64::NAN)], Some((f64::NAN, 0.0)));
     assert_eq!(screen, MAIN_2X.0);
 }
+
+#[test]
+fn a_new_page_forgets_what_the_old_one_was_told() {
+    // After a web content process crash the page reloads: onInit must be sent again (the page
+    // asks with get_state), the surface re-synced, and the setup view is gone.
+    use ac_bar::popover::PageState;
+    let mut p = PageState { init_sent: true, solid_sent: Some(true), setup_open: true };
+    p.on_page_started();
+    assert_eq!(p, PageState::default());
+    assert!(!p.init_sent && p.solid_sent.is_none() && !p.setup_open);
+    // A visible popover needs onShow again or its content stays invisible (entrance animation).
+    assert!(PageState::show_after_load(true));
+    assert!(!PageState::show_after_load(false));
+}

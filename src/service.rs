@@ -225,6 +225,11 @@ impl Service {
         .await
     }
 
+    /// Every AC with the same error (a snapshot task that failed as a whole).
+    pub fn failed_views(&self, err: &ErrorInfo) -> Vec<AcView> {
+        self.entries.iter().map(|e| e.view(Err(err.clone()))).collect()
+    }
+
     /// Every AC's last known view, with no I/O (after a command: no extra Midea session).
     /// `None` when some AC has never been read: the caller takes a live `snapshot` instead.
     pub fn cached_views(&self) -> Option<Vec<AcView>> {
@@ -323,6 +328,17 @@ impl Service {
             })
         })
     }
+}
+
+/// Runs `fut` as its own task: a panic inside it becomes `Io` + `task_failed` instead of a reply
+/// that never comes (the host waits for one before it takes the next snapshot).
+pub async fn guarded<T: Send + 'static>(
+    fut: impl std::future::Future<Output = T> + Send + 'static,
+) -> Result<T, ErrorInfo> {
+    tokio::spawn(fut).await.map_err(|_| ErrorInfo {
+        code: ErrorCode::Io,
+        detail: Some("task_failed".into()),
+    })
 }
 
 fn build_backend(

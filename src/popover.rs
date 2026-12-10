@@ -86,3 +86,28 @@ pub fn locate_tray(tray_px: Rect, monitors: &[(Rect, f64)], cursor_pts: Option<(
         None => (convert(1.0), FALLBACK_SCREEN),
     }
 }
+
+/// What the host has told the page currently loaded in the web view. A new page (first load,
+/// or a reload after the web content process died) knows none of it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PageState {
+    /// `onInit` (locale, dictionaries) was sent.
+    pub init_sent: bool,
+    /// Last `setSolidSurface` value sent.
+    pub solid_sent: Option<bool>,
+    /// The setup view is showing: re-send `onSetup` when a service build finishes.
+    pub setup_open: bool,
+}
+
+impl PageState {
+    /// A page started loading: nothing has been sent to it yet.
+    pub fn on_page_started(&mut self) {
+        *self = Self::default();
+    }
+
+    /// A page finished loading while the popover is visible: it needs `onShow` (its content
+    /// stays invisible until the entrance plays).
+    pub fn show_after_load(visible: bool) -> bool {
+        visible
+    }
+}

@@ -24,8 +24,8 @@ use ac_bar::setup::{self, SecretState, SecretStatus};
 use ac_bar::i18n::{self, Locale};
 use ac_bar::ipc::{self, js_call, IpcMsg};
 use ac_bar::model::{Command, ErrorCode, ErrorInfo};
-use ac_bar::popover::{self, Rect, Size, WIDTH};
-use ac_bar::service::{AcView, Service};
+use ac_bar::popover::{self, PageState, Rect, Size, WIDTH};
+use ac_bar::service::{guarded, AcView, Service};
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -40,7 +40,7 @@ use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Sub
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use window_vibrancy::{apply_vibrancy, NSVisualEffectMaterial, NSVisualEffectState};
 use wry::http::{header, Response, StatusCode};
-use wry::{WebView, WebViewBuilder};
+use wry::{PageLoadEvent, WebView, WebViewBuilder, WebViewBuilderExtDarwin};
 
 const SCHEME: &str = "acbar";
 const ORIGIN: &str = "acbar://localhost/";
@@ -91,13 +91,19 @@ enum UserEvent {
     /// Snapshot taken from the service of that generation.
     Snapshot(u64, Vec<AcView>),
     CommandFailed(String, ErrorInfo),
-    CommandOk,
+    /// A command on the service of that generation succeeded.
+    CommandOk(u64),
     /// A service built off the main thread (generation, service, Keychain pass result).
     ServiceReady(u64, Arc<Service>, SecretStatus, Option<ErrorInfo>),
     /// Setup saved: rebuild the service.
     Rebuild,
     /// `window.acbar.<func>(args)` computed off the main thread.
     Call(&'static str, Vec<Value>),
+    /// The web view started / finished loading a page (first load or a reload).
+    PageStarted,
+    PageFinished,
+    /// The web content process died (the page is gone): reload it.
+    WebContentTerminated,
     DebugShow,
     Exit,
 }
@@ -188,14 +194,16 @@ struct App {
     /// From the service build's Keychain pass; the setup screen reuses it (no second prompt).
     /// All `Unknown` until the first build finishes.
     secret_status: SecretStatus,
-    /// The setup view is showing: re-send `onSetup` when a build finishes.
-    setup_open: bool,
     keychain_error: Option<ErrorInfo>,
     /// Vibrancy failed: the UI must use its solid surface.
     vibrancy_failed: bool,
-    solid_sent: Option<bool>,
+    /// What the loaded page has been told (reset when a new page loads).
+    page: PageState,
     _app_menu: Option<Menu>,
-    rt: tokio::runtime::Runtime,
+    rt: tokio::runtime::Handle,
+    /// Owned here so Quit can shut it down without waiting for blocking tasks (a Keychain
+    /// prompt, a setup save): dropping a `Runtime` waits for them.
+    runtime: Option<tokio::runtime::Runtime>,
     proxy: EventLoopProxy<UserEvent>,
     window: Window,
     webview: WebView,
@@ -207,9 +215,11 @@ struct App {
     anchor: (f64, f64),
     screen_height: f64,
     hidden_at: Option<Instant>,
-    init_sent: bool,
     snap_in_flight: bool,
     snap_queued: bool,
+    /// A command succeeded while a snapshot was in flight (that snapshot may predate it):
+    /// push the cached views once it lands.
+    cached_after_snap: bool,
     debug: bool,
 }
 
@@ -276,7 +286,7 @@ impl App {
         self.keychain_error = err;
         // Setup opened before this build finished (or during a rebuild): refresh its
         // secret states without the user doing anything.
-        if self.setup_open {
+        if self.page.setup_open {
             self.setup_get();
         }
         self.request_snapshot();
@@ -286,9 +296,9 @@ impl App {
     /// every show since the setting can change while the app runs.
     fn sync_surface(&mut self) {
         let solid = self.vibrancy_failed || reduce_transparency();
-        if self.init_sent && self.solid_sent != Some(solid) {
+        if self.page.init_sent && self.page.solid_sent != Some(solid) {
             self.run_js(&js_call("setSolidSurface", &[json!(solid)]));
-            self.solid_sent = Some(solid);
+            self.page.solid_sent = Some(solid);
         }
     }
 
@@ -399,7 +409,7 @@ impl App {
         if self.window.is_visible() {
             self.window.set_visible(false);
             self.hidden_at = Some(Instant::now());
-            self.setup_open = false;
+            self.page.setup_open = false;
             // Blur-hides start here, so the UI learns about them only through this call
             // (flush the pending temperature, stop timers).
             self.run_js(&js_call("onHide", &[]));
@@ -425,7 +435,14 @@ impl App {
         self.snap_in_flight = true;
         let (gen, proxy) = (self.service_gen, self.proxy.clone());
         self.rt.spawn(async move {
-            let views = svc.snapshot().await;
+            // Always a reply, even if the snapshot panics: `snap_in_flight` must clear.
+            let s = svc.clone();
+            let views = guarded(async move { s.snapshot().await })
+                .await
+                .unwrap_or_else(|e| {
+                    log(&format!("snapshot_error code={e}"));
+                    svc.failed_views(&e)
+                });
             let _ = proxy.send_event(UserEvent::Snapshot(gen, views));
         });
     }
@@ -436,28 +453,67 @@ impl App {
             let _ = proxy.send_event(UserEvent::CommandFailed(ac, err_info(ErrorCode::Io, "service_not_ready")));
             return;
         };
+        let gen = self.service_gen;
         // Not gated by snapshots: Service serializes I/O per AC only.
         self.rt.spawn(async move {
-            let res = svc.command(&ac, cmd).await;
+            let a = ac.clone();
+            let res = guarded(async move { svc.command(&a, cmd).await }).await.and_then(|r| r);
             let _ = proxy.send_event(match res {
-                Ok(_) => UserEvent::CommandOk,
+                Ok(_) => UserEvent::CommandOk(gen),
                 Err(e) => UserEvent::CommandFailed(ac, e),
             });
         });
+    }
+
+    /// After a command: refresh from the service cache (no device I/O, so no extra Midea
+    /// session per click). Live snapshots stay for popover show and Retry.
+    fn on_command_ok(&mut self, gen: u64) {
+        if gen != self.service_gen {
+            return;
+        }
+        if self.snap_in_flight {
+            self.cached_after_snap = true;
+        } else {
+            self.push_cached();
+        }
+    }
+
+    fn push_cached(&mut self) {
+        let Some(svc) = self.service.clone() else { return };
+        match svc.cached_views() {
+            Some(views) => self.push_views(&views),
+            // Some AC was never read (no view to show yet): read them all.
+            None => self.request_snapshot(),
+        }
+    }
+
+    fn push_views(&mut self, views: &[AcView]) {
+        match serde_json::to_value(views) {
+            Ok(v) => self.run_js(&js_call("onState", &[v])),
+            Err(e) => log(&format!("serialize_error {e}")),
+        }
+        self.update_tray(views);
     }
 
     fn on_snapshot(&mut self, gen: u64, views: Vec<AcView>) {
         self.snap_in_flight = false;
         // Taken from a service that has since been replaced: stale names/ACs, drop it.
         if gen == self.service_gen {
-            match serde_json::to_value(&views) {
-                Ok(v) => self.run_js(&js_call("onState", &[v])),
-                Err(e) => log(&format!("serialize_error {e}")),
-            }
-            self.update_tray(&views);
+            self.push_views(&views);
+        }
+        if std::mem::take(&mut self.cached_after_snap) {
+            self.push_cached();
         }
         if std::mem::take(&mut self.snap_queued) {
             self.request_snapshot();
+        }
+    }
+
+    /// Quit: stop the runtime without waiting for blocking tasks (Midea sockets are async and
+    /// are dropped either way).
+    fn shutdown(&mut self) {
+        if let Some(rt) = self.runtime.take() {
+            rt.shutdown_background();
         }
     }
 
@@ -486,8 +542,8 @@ impl App {
             "solidSurface": solid,
         });
         self.run_js(&js_call("onInit", &[payload]));
-        self.init_sent = true;
-        self.solid_sent = Some(solid);
+        self.page.init_sent = true;
+        self.page.solid_sent = Some(solid);
     }
 
     fn setup_get(&self) {
@@ -569,17 +625,17 @@ impl App {
         }
         match msg {
             IpcMsg::GetState => {
-                if !self.init_sent {
+                if !self.page.init_sent {
                     self.send_init();
                 }
                 self.request_snapshot();
             }
             IpcMsg::Command { ac, cmd } => self.command(ac, cmd),
             IpcMsg::SetupGet => {
-                self.setup_open = true;
+                self.page.setup_open = true;
                 self.setup_get();
             }
-            IpcMsg::SetupClose => self.setup_open = false,
+            IpcMsg::SetupClose => self.page.setup_open = false,
             IpcMsg::SetupLoadRemotes(req) => self.setup_load_remotes(req),
             IpcMsg::SetupSave(req) => self.setup_save(req),
             IpcMsg::Hide => {
@@ -626,6 +682,7 @@ fn main() {
         .expect("popover window");
 
     let ipc_proxy = proxy.clone();
+    let (load_proxy, crash_proxy) = (proxy.clone(), proxy.clone());
     // build_as_child keeps tao's content view in place, so the vibrancy view added below
     // lands in the live view hierarchy (`build` would replace the window's contentView).
     let webview = WebViewBuilder::new()
@@ -635,6 +692,16 @@ fn main() {
         .with_navigation_handler(|url| url.starts_with(ORIGIN))
         .with_ipc_handler(move |req| {
             let _ = ipc_proxy.send_event(UserEvent::Ipc(req.into_body()));
+        })
+        .with_on_page_load_handler(move |ev, _url| {
+            let _ = load_proxy.send_event(match ev {
+                PageLoadEvent::Started => UserEvent::PageStarted,
+                PageLoadEvent::Finished => UserEvent::PageFinished,
+            });
+        })
+        // WKWebView's content process can die (memory pressure, crash): the page would stay blank.
+        .with_on_web_content_process_terminate_handler(move || {
+            let _ = crash_proxy.send_event(UserEvent::WebContentTerminated);
         })
         .with_url(format!("{ORIGIN}index.html"))
         .build_as_child(&window)
@@ -677,12 +744,12 @@ fn main() {
         service_gen: 0,
         build_gen: 0,
         secret_status: SecretStatus::default(),
-        setup_open: false,
         keychain_error: None,
         vibrancy_failed,
-        solid_sent: None,
+        page: PageState::default(),
         _app_menu: None,
-        rt,
+        rt: rt.handle().clone(),
+        runtime: Some(rt),
         proxy,
         window,
         webview,
@@ -692,9 +759,9 @@ fn main() {
         anchor: (0.0, 0.0),
         screen_height: 900.0,
         hidden_at: None,
-        init_sent: false,
         snap_in_flight: false,
         snap_queued: false,
+        cached_after_snap: false,
         debug,
     };
     log(if demo { "started mode=demo" } else { "started mode=normal" });
@@ -739,6 +806,7 @@ fn main() {
                 UserEvent::Tray(_) => {}
                 UserEvent::Menu(m) => {
                     if app.quit_id.as_ref() == Some(m.id()) {
+                        app.shutdown();
                         *control_flow = ControlFlow::Exit;
                     }
                 }
@@ -747,7 +815,20 @@ fn main() {
                 UserEvent::ServiceReady(gen, svc, status, err) => app.on_service_ready(gen, svc, status, err),
                 UserEvent::Rebuild => app.spawn_build(),
                 UserEvent::Call(func, args) => app.run_js(&js_call(func, &args)),
-                UserEvent::CommandOk => app.request_snapshot(),
+                UserEvent::CommandOk(gen) => app.on_command_ok(gen),
+                UserEvent::PageStarted => app.page.on_page_started(),
+                UserEvent::PageFinished => {
+                    // The page posts get_state itself, which re-sends onInit.
+                    if PageState::show_after_load(app.window.is_visible()) {
+                        app.run_js(&js_call("onShow", &[]));
+                    }
+                }
+                UserEvent::WebContentTerminated => {
+                    log("web_content_terminated");
+                    if let Err(e) = app.webview.reload() {
+                        log(&format!("reload_error {e}"));
+                    }
+                }
                 UserEvent::CommandFailed(ac, err) => {
                     let err = serde_json::to_value(&err).unwrap_or(Value::Null);
                     app.run_js(&js_call("onError", &[json!(ac), err]));
@@ -758,6 +839,7 @@ fn main() {
                 }
                 UserEvent::Exit => {
                     log("exit");
+                    app.shutdown();
                     *control_flow = ControlFlow::Exit;
                 }
             },
