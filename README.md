@@ -36,14 +36,14 @@ No Terminal needed.
 2. Open the `.dmg` and drag **ac-bar** onto the **Applications** folder next to it. Then eject
    the disk image. (Always run it from Applications: "Start at login" does not work from the
    disk image.)
-3. Open **ac-bar** from Applications (or Launchpad / Spotlight).
+3. Open **ac-bar** from Applications (or with Spotlight).
 
 **First open (builds are not notarized).** macOS blocks the first launch with a message that
 Apple could not verify the app.
 That is expected for a free, open-source app without a paid Apple Developer account. To allow
 it once:
 
-1. Click **Done** in that message (not *Move to Trash*).
+1. Close that message (do not move the app to the Trash).
 2. Open *Apple menu > System Settings > Privacy & Security*, scroll down to **Security**.
 3. Next to the message about ac-bar, click **Open Anyway** (the button is there for about an
    hour after the blocked attempt), then confirm **Open Anyway** and enter your login password.
@@ -52,7 +52,8 @@ These are the steps in Apple's guide
 [Open a Mac app from an unknown developer](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unidentified-developer-mh40616/mac)
 for current macOS (15 Sequoia and later; the right-click > *Open* shortcut no longer bypasses
 the check since macOS 15). Apple's page does not say which macOS versions it covers; the wording
-was checked in December 2026 and the flow was not yet tried on a real download. On macOS 13 and
+was checked in December 2026 on a Mac running macOS 27.2, newer than 15 and 26, and the flow was
+not yet tried with a real download, so labels may differ slightly on your version. On macOS 13 and
 14, right-click the app in Applications, choose **Open**, then **Open** again. Only do this for
 a download you got from this repository's Releases page; you can check it first (see
 [Verify a download](docs/RELEASING.md#verify-a-download)).
