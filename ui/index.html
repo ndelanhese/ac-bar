@@ -72,6 +72,10 @@
       <path d="M8.6 14.6a4.8 4.8 0 0 1 6.8 0M6.3 12.2a8.1 8.1 0 0 1 11.4 0M12 18.5h.01"/>
     </symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24">
+      <circle cx="8" cy="15" r="4.5"/>
+      <path d="M11.2 11.8L20 3M16.5 6.5l2.5 2.5M14 9l2 2"/>
+    </symbol>
     <symbol id="i-remote" viewBox="0 0 24 24">
       <rect x="7" y="2.5" width="10" height="19" rx="3"/>
       <path d="M12 6.5h.01M10 11h4M10 14.5h4"/>
@@ -208,23 +212,67 @@
             <p class="f-error" id="f-device-err" hidden></p>
           </div>
           </div>
-          <div class="frow" data-field="midea.token" data-secret="midea_token">
-            <label class="f-label" for="f-token" data-i18n="setup.field.token"></label>
-            <div class="f-wrap">
-              <input class="f-input" id="f-token" type="password" autocomplete="off" spellcheck="false" maxlength="200" aria-describedby="f-token-hint f-token-err">
-              <button class="reveal" type="button" aria-controls="f-token" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-eye"/></svg></button>
-            </div>
-            <p class="f-hint" id="f-token-hint" data-i18n="setup.hint.token"></p>
-            <p class="f-error" id="f-token-err" hidden></p>
+          <div class="frow cloud-head">
+            <h2 class="cloud-title" id="cloud-title" data-i18n="setup.cloud.title"></h2>
+            <p class="f-hint cloud-intro" id="cloud-intro" data-i18n="setup.cloud.intro"></p>
+            <details class="howto" id="cloud-howto">
+              <summary class="howto-summary">
+                <svg class="icon" aria-hidden="true"><use href="#i-info"/></svg>
+                <span data-i18n="setup.cloud.howto.title"></span>
+              </summary>
+              <ol class="howto-list">
+                <li data-i18n="setup.cloud.howto.1"></li>
+                <li data-i18n="setup.cloud.howto.2"></li>
+                <li data-i18n="setup.cloud.howto.3"></li>
+                <li data-i18n="setup.cloud.howto.4"></li>
+                <li data-i18n="setup.cloud.howto.5"></li>
+              </ol>
+            </details>
           </div>
-          <div class="frow" data-field="midea.key" data-secret="midea_key">
-            <label class="f-label" for="f-key" data-i18n="setup.field.key"></label>
+          <div class="manual" id="midea-cloud">
+          <div class="frow" data-field="midea.cloud_account">
+            <label class="f-label" for="f-cloud-account" data-i18n="setup.field.cloud_account"></label>
+            <input class="f-input" id="f-cloud-account" type="email" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="254" aria-describedby="f-cloud-account-hint f-cloud-account-err cloud-intro">
+            <p class="f-hint" id="f-cloud-account-hint" data-i18n="setup.hint.cloud_account"></p>
+            <p class="f-error" id="f-cloud-account-err" hidden></p>
+          </div>
+          <div class="frow" data-field="midea.cloud_password">
+            <label class="f-label" for="f-cloud-password" data-i18n="setup.field.cloud_password"></label>
             <div class="f-wrap">
-              <input class="f-input" id="f-key" type="password" autocomplete="off" spellcheck="false" maxlength="200" aria-describedby="f-key-hint f-key-err">
-              <button class="reveal" type="button" aria-controls="f-key" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-eye"/></svg></button>
+              <input class="f-input" id="f-cloud-password" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="256" aria-describedby="f-cloud-password-err cloud-intro">
+              <button class="reveal" type="button" aria-controls="f-cloud-password" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-eye"/></svg></button>
             </div>
-            <p class="f-hint" id="f-key-hint" data-i18n="setup.hint.key"></p>
-            <p class="f-error" id="f-key-err" hidden></p>
+            <p class="f-error" id="f-cloud-password-err" hidden></p>
+          </div>
+          </div>
+          <div class="frow find-row cloud-row">
+            <button class="primary-btn find-btn" id="cloud-get" type="button" aria-describedby="cloud-status">
+              <span class="spinner" aria-hidden="true"></span>
+              <svg class="icon cloud-icon" aria-hidden="true"><use id="cloud-get-icon" href="#i-key"/></svg>
+              <span id="cloud-get-label" data-i18n="setup.cloud.get"></span>
+            </button>
+            <p class="remotes-status cloud-status" id="cloud-status" role="status" aria-live="polite"></p>
+            <button class="text-btn manual-btn wrap-btn" id="cloud-manual-btn" type="button" aria-expanded="false" aria-controls="midea-keys"><span id="cloud-manual-label" data-i18n="setup.cloud.manual"></span></button>
+          </div>
+          <div class="manual" id="midea-keys" hidden>
+            <div class="frow" data-field="midea.token" data-secret="midea_token">
+              <label class="f-label" for="f-token" data-i18n="setup.field.token"></label>
+              <div class="f-wrap">
+                <input class="f-input" id="f-token" type="password" autocomplete="off" spellcheck="false" maxlength="200" aria-describedby="f-token-hint f-token-err">
+                <button class="reveal" type="button" aria-controls="f-token" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-eye"/></svg></button>
+              </div>
+              <p class="f-hint" id="f-token-hint" data-i18n="setup.hint.token"></p>
+              <p class="f-error" id="f-token-err" hidden></p>
+            </div>
+            <div class="frow" data-field="midea.key" data-secret="midea_key">
+              <label class="f-label" for="f-key" data-i18n="setup.field.key"></label>
+              <div class="f-wrap">
+                <input class="f-input" id="f-key" type="password" autocomplete="off" spellcheck="false" maxlength="200" aria-describedby="f-key-hint f-key-err">
+                <button class="reveal" type="button" aria-controls="f-key" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-eye"/></svg></button>
+              </div>
+              <p class="f-hint" id="f-key-hint" data-i18n="setup.hint.key"></p>
+              <p class="f-error" id="f-key-err" hidden></p>
+            </div>
           </div>
         </div>
       </fieldset>

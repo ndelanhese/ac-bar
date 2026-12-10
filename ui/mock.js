@@ -18,6 +18,11 @@
 //                   nolan | slow | lost (never answers: the UI's own timeout)
 //   hubs=           one (default: two, one offline) | none | denied (tuya_service_not_subscribed) |
 //                   auth | slow
+//   cloud=          Get token and key reply. Default: ok. wrong_password | unknown_account |
+//                   device_not_found | rate_limited | unavailable | rejected (keys_rejected) |
+//                   lan (unit check: connect_timeout) | offline (dns_failed) | busy (scan_busy) |
+//                   expired (ok, but Save answers midea_cloud_expired) | slow | lost
+//   fill=1          setup: account filled in (made-up address) so the cloud step can be shot filled
 // window.__mock.sent holds every message the UI posted (for counting debounced commands).
 (function () {
   if (window.ipc) return;
@@ -79,6 +84,7 @@
   const saveMode = params.get('save') || '';
   const discoverMode = params.get('discover') || '';
   const hubsMode = params.get('hubs') || '';
+  const cloudMode = params.get('cloud') || '';
   // The README example subnet (192.168.1.x) and made-up ids only.
   const UNITS = [
     { host: '192.168.1.50', port: 6444, device_id: '151732605164864', device_type: 172, version: 3 },
@@ -153,6 +159,8 @@
       reply(function () {
         if (saveMode === 'fail') return window.acbar.onSetupResult({ err: { code: 'invalid', detail: 'token_length' } });
         if (saveMode === 'keychain') return window.acbar.onSetupResult({ err: { code: 'setup_needed', detail: 'no_storage_access' } });
+        if (msg.midea_cloud_keys && cloudMode === 'expired') return window.acbar.onSetupResult({ err: { code: 'invalid', detail: 'midea_cloud_expired' } });
+        if (msg.midea_cloud_keys) { setupView.secrets.midea_token = 'set'; setupView.secrets.midea_key = 'set'; }
         if (msg.midea) setupView.config.midea = msg.midea;
         setupView.config.tuya = msg.tuya;
         Object.keys(msg.secrets).forEach(function (k) { setupView.secrets[k] = 'set'; });
@@ -203,6 +211,23 @@
         }[hubsMode] || { ok: HUBS };
         window.acbar.onHubs(clone(Object.assign({ id: msg.id }, r)));
       }, hubsMode === 'slow' ? 60000 : 900);
+    } else if (msg.type === 'midea_cloud_fetch') {
+      // Like the host: the reply says ok or why not, never the keys.
+      if (cloudMode === 'lost') return;
+      reply(function () {
+        const r = {
+          wrong_password: { err: { code: 'auth', detail: 'midea_cloud_wrong_password' } },
+          unknown_account: { err: { code: 'auth', detail: 'midea_cloud_unknown_account' } },
+          device_not_found: { err: { code: 'remote', detail: 'midea_cloud_device_not_found' } },
+          rate_limited: { err: { code: 'remote', detail: 'midea_cloud_rate_limited' } },
+          unavailable: { err: { code: 'remote', detail: 'midea_cloud_unavailable' } },
+          rejected: { err: { code: 'auth', detail: 'midea_cloud_keys_rejected' } },
+          lan: { err: { code: 'unreachable', detail: 'connect_timeout' }, lan: true },
+          offline: { err: { code: 'unreachable', detail: 'dns_failed' } },
+          busy: { err: { code: 'io', detail: 'scan_busy' } },
+        }[cloudMode] || { ok: true };
+        window.acbar.onMideaCloud(Object.assign({ id: msg.id, lan: false }, r));
+      }, cloudMode === 'slow' ? 60000 : 1400);
     } else if (msg.type === 'hide') {
       window.acbar.onHide();
     } else if (msg.type === 'command') {
@@ -224,7 +249,10 @@
   window.__mock = { sent: [], devices: devices };
   if (params.get('view') === 'setup') {
     window.addEventListener('load', function () {
-      setTimeout(function () { document.getElementById('settings').click(); }, 700);
+      setTimeout(function () {
+        document.getElementById('settings').click();
+        if (params.get('fill') === '1') document.getElementById('f-cloud-account').value = 'someone@example.com';
+      }, 700);
     });
   }
   window.ipc = {

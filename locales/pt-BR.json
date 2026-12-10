@@ -225,7 +225,7 @@
   "setup.cloud.howto.3": "O ar-condicionado precisa estar nessa conta, adicionado pelo app. Um aparelho que alguém só compartilhou com você não funciona.",
   "setup.cloud.howto.4": "Feche o app da Midea no celular enquanto o ac-bar se conecta: o ar-condicionado fala com um app por vez.",
   "setup.cloud.howto.5": "Deixe o ar-condicionado e este Mac na mesma rede Wi-Fi.",
-  "setup.cloud.error.lan": "A Midea enviou as chaves, mas o ar-condicionado não respondeu para confirmá-las. Feche o app da Midea no celular e tente de novo.",
+  "setup.cloud.error.lan": "A Midea enviou as chaves, mas o ac-bar não conseguiu conferi-las com o seu ar-condicionado. Feche o app da Midea no celular e tente de novo.",
   "setup.cloud.error.unreachable": "Não foi possível falar com a nuvem da Midea. Confira sua conexão com a internet e tente de novo.",
   "setup.cloud.error.generic": "Não foi possível obter o token e a chave. Tente de novo ou digite-os à mão.",
   "error.detail.midea_cloud_wrong_password": "A Midea diz que a senha está errada. Use a mesma senha do app Midea SmartHome. Entra lá com Apple ou Google? Defina uma senha no app antes (veja Como faço isso?).",
