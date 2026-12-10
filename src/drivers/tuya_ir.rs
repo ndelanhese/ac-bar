@@ -1,0 +1,384 @@
+// Tuya IR AC driver over the Tuya cloud OpenAPI.
+//
+// Research (confirmed 2026-12-10 against Tuya official docs):
+// - Signing: https://developer.tuya.com/en/docs/iot/new-singnature?id=Kbw0q34cs2e5g
+//   token request : sign = HMAC-SHA256(client_id + t + nonce + stringToSign, secret), uppercase hex
+//   business req  : sign = HMAC-SHA256(client_id + access_token + t + nonce + stringToSign, secret), uppercase hex
+//   stringToSign  = METHOD "\n" hex(SHA256(body)) "\n" signature-headers-block "\n" path[?sorted query]
+//   (empty body hashes to e3b0c442...b855; `nonce` and Signature-Headers are optional; `t` = 13-digit ms).
+//   Headers: client_id, sign, sign_method=HMAC-SHA256, t, access_token (not for token calls).
+// - Token: GET /v1.0/token?grant_type=1 -> {success, result:{access_token, expire_time (seconds), refresh_token}}.
+//   Same signing doc (example request). We re-fetch instead of using refresh_token.
+//   Token-invalid code is 1010 (named TOKEN_INVALID in Tuya's python SDK ecosystem; the official global
+//   error table was not reachable, so 1011 is also treated as expiry defensively). 1004 = sign invalid.
+// - Region base URLs: https://developer.tuya.com/en/docs/iot/api-request?id=Ka4a8uuo1j4t4
+//   Western America https://openapi.tuyaus.com, Central Europe https://openapi.tuyaeu.com,
+//   Eastern America https://openapi-ueaz.tuyaus.com, Western Europe https://openapi-weaz.tuyaeu.com,
+//   China https://openapi.tuyacn.com, India https://openapi.tuyain.com, Singapore https://openapi-sg.iotbing.com.
+//   A Brazilian account is typically Western America (tuyaus) or Central Europe (tuyaeu): configurable.
+// - IR APIs: https://developer.tuya.com/en/docs/cloud/universal-infrared?id=K9jgsgd7buln4
+//   GET  /v1.0/infrareds/{infrared_id}/remotes -> result:[{remote_id, remote_name, category_id, brand_id, ...}]
+//   POST /v1.0/infrareds/{infrared_id}/air-conditioners/{remote_id}/scenes/command
+//        body {"power":1,"mode":2,"temp":20,"wind":1}; power 0 off/1 on; temp 16-30;
+//        mode 0 cool/1 heat/2 auto/3 fan/4 dry; wind 0 auto/1 low/2 mid/3 high.
+//        (single-key variant: POST .../air-conditioners/{remote_id}/command {"code":"temp","value":26}).
+//   We always send the full state via scenes/command, since IR AC remotes transmit the whole state.
+// Doc sign vectors are used in tests/tuya_ir.rs (copied from the doc, via `sign_with_headers`).
+use crate::model::{AcState, Command, ErrorCode, ErrorInfo, FanSpeed, Mode, Source};
+use crate::store::StateStore;
+use hmac::{Hmac, KeyInit, Mac};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+#[derive(Clone)]
+pub struct TuyaCreds {
+    pub access_id: String,
+    pub access_secret: String,
+    /// Region data center, e.g. `https://openapi.tuyaus.com`.
+    pub base_url: String,
+}
+
+// Never print the secret.
+impl std::fmt::Debug for TuyaCreds {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TuyaCreds")
+            .field("access_id", &self.access_id)
+            .field("access_secret", &"<redacted>")
+            .field("base_url", &self.base_url)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteInfo {
+    pub id: String,
+    pub name: String,
+}
+
+const CODE_TOKEN_INVALID: i64 = 1010;
+const CODE_TOKEN_EXPIRED: i64 = 1011;
+const CODE_SIGN_INVALID: i64 = 1004;
+const TOKEN_MARGIN: Duration = Duration::from_secs(60);
+
+fn err(code: ErrorCode, detail: impl Into<String>) -> ErrorInfo {
+    ErrorInfo {
+        code,
+        detail: Some(detail.into()),
+    }
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn now_unix() -> i64 {
+    now_ms() / 1000
+}
+
+/// Sign with an explicit Signature-Headers block (already formatted as `key:value\n` lines).
+#[allow(clippy::too_many_arguments)]
+pub fn sign_with_headers(
+    method: &str,
+    path: &str,
+    body: &str,
+    t_ms: i64,
+    nonce: &str,
+    client_id: &str,
+    secret: &str,
+    token: Option<&str>,
+    signature_headers: &str,
+) -> String {
+    let string_to_sign = format!(
+        "{method}\n{}\n{signature_headers}\n{path}",
+        hex::encode(Sha256::digest(body.as_bytes()))
+    );
+    let msg = format!(
+        "{client_id}{}{t_ms}{nonce}{string_to_sign}",
+        token.unwrap_or("")
+    );
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("hmac accepts any key length");
+    mac.update(msg.as_bytes());
+    hex::encode(mac.finalize().into_bytes()).to_uppercase()
+}
+
+/// `path` includes the query string (params already sorted). No Signature-Headers are used.
+#[allow(clippy::too_many_arguments)]
+pub fn sign(
+    method: &str,
+    path: &str,
+    body: &str,
+    t_ms: i64,
+    nonce: &str,
+    client_id: &str,
+    secret: &str,
+    token: Option<&str>,
+) -> String {
+    sign_with_headers(
+        method, path, body, t_ms, nonce, client_id, secret, token, "",
+    )
+}
+
+#[derive(Deserialize)]
+struct Envelope {
+    success: bool,
+    #[serde(default)]
+    code: Option<i64>,
+    #[serde(default)]
+    msg: Option<String>,
+    #[serde(default)]
+    result: Value,
+}
+
+struct Token {
+    value: String,
+    expires_at: Instant,
+}
+
+/// Signed HTTP client with an in-memory token.
+struct Client {
+    creds: TuyaCreds,
+    http: reqwest::Client,
+    token: tokio::sync::Mutex<Option<Token>>,
+}
+
+impl Client {
+    fn new(creds: TuyaCreds) -> Self {
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .expect("reqwest client");
+        Self {
+            creds,
+            http,
+            token: tokio::sync::Mutex::new(None),
+        }
+    }
+
+    async fn raw(
+        &self,
+        method: &str,
+        path: &str,
+        body: &str,
+        token: Option<&str>,
+    ) -> Result<Envelope, ErrorInfo> {
+        let t = now_ms();
+        let sig = sign(
+            method,
+            path,
+            body,
+            t,
+            "",
+            &self.creds.access_id,
+            &self.creds.access_secret,
+            token,
+        );
+        let url = format!("{}{}", self.creds.base_url.trim_end_matches('/'), path);
+        let mut req = match method {
+            "POST" => self
+                .http
+                .post(url)
+                .header("Content-Type", "application/json")
+                .body(body.to_string()),
+            _ => self.http.get(url),
+        }
+        .header("client_id", &self.creds.access_id)
+        .header("sign", sig)
+        .header("sign_method", "HMAC-SHA256")
+        .header("t", t.to_string());
+        if let Some(tok) = token {
+            req = req.header("access_token", tok);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| err(ErrorCode::Unreachable, e.without_url().to_string()))?;
+        let status = resp.status();
+        resp.json::<Envelope>().await.map_err(|e| {
+            err(
+                ErrorCode::Remote,
+                format!("http {status}: {}", e.without_url()),
+            )
+        })
+    }
+
+    async fn fetch_token(&self) -> Result<Token, ErrorInfo> {
+        let env = self
+            .raw("GET", "/v1.0/token?grant_type=1", "", None)
+            .await?;
+        if !env.success {
+            return Err(err(
+                ErrorCode::Auth,
+                env.code.map(|c| c.to_string()).unwrap_or_default(),
+            ));
+        }
+        let value = env.result["access_token"]
+            .as_str()
+            .ok_or_else(|| err(ErrorCode::Auth, "no_token"))?
+            .to_string();
+        let secs = env.result["expire_time"].as_u64().unwrap_or(0);
+        let ttl = Duration::from_secs(secs).saturating_sub(TOKEN_MARGIN);
+        Ok(Token {
+            value,
+            expires_at: Instant::now() + ttl,
+        })
+    }
+
+    async fn token(&self) -> Result<String, ErrorInfo> {
+        let mut guard = self.token.lock().await;
+        match &*guard {
+            Some(t) if t.expires_at > Instant::now() => Ok(t.value.clone()),
+            _ => {
+                let t = self.fetch_token().await?;
+                let v = t.value.clone();
+                *guard = Some(t);
+                Ok(v)
+            }
+        }
+    }
+
+    /// Business call. A token-expired reply drops the token and retries exactly once; a second one is `Auth`.
+    async fn call(&self, method: &str, path: &str, body: &Value) -> Result<Value, ErrorInfo> {
+        let body = if body.is_null() {
+            String::new()
+        } else {
+            body.to_string()
+        };
+        for attempt in 0..2 {
+            let tok = self.token().await?;
+            let env = self.raw(method, path, &body, Some(&tok)).await?;
+            if env.success {
+                return Ok(env.result);
+            }
+            let code = env.code.unwrap_or(0);
+            let detail = format!("{code}: {}", env.msg.unwrap_or_default());
+            match code {
+                CODE_TOKEN_INVALID | CODE_TOKEN_EXPIRED if attempt == 0 => {
+                    *self.token.lock().await = None
+                }
+                CODE_TOKEN_INVALID | CODE_TOKEN_EXPIRED | CODE_SIGN_INVALID => {
+                    return Err(err(ErrorCode::Auth, detail))
+                }
+                _ => return Err(err(ErrorCode::Remote, detail)),
+            }
+        }
+        unreachable!("second attempt always returns")
+    }
+}
+
+pub async fn list_remotes(creds: &TuyaCreds, hub_id: &str) -> Result<Vec<RemoteInfo>, ErrorInfo> {
+    let client = Client::new(creds.clone());
+    let res = client
+        .call(
+            "GET",
+            &format!("/v1.0/infrareds/{hub_id}/remotes"),
+            &Value::Null,
+        )
+        .await?;
+    Ok(res
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|r| {
+                    Some(RemoteInfo {
+                        id: r["remote_id"].as_str()?.to_string(),
+                        name: r["remote_name"].as_str().unwrap_or_default().to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+fn mode_code(m: Mode) -> u8 {
+    match m {
+        Mode::Cool => 0,
+        Mode::Heat => 1,
+        Mode::Auto => 2,
+        Mode::Fan => 3,
+        Mode::Dry => 4,
+    }
+}
+
+fn wind_code(f: FanSpeed) -> u8 {
+    match f {
+        FanSpeed::Auto => 0,
+        FanSpeed::Low => 1,
+        FanSpeed::Mid => 2,
+        FanSpeed::High => 3,
+    }
+}
+
+pub struct TuyaIrDriver {
+    client: Client,
+    hub_id: String,
+    remote_id: String,
+    store: Arc<StateStore>,
+    clock: fn() -> i64,
+}
+
+impl TuyaIrDriver {
+    /// State is keyed by `remote_id` in the store (unique per AC).
+    pub fn new(
+        creds: TuyaCreds,
+        hub_id: String,
+        remote_id: String,
+        store: Arc<StateStore>,
+    ) -> Self {
+        Self {
+            client: Client::new(creds),
+            hub_id,
+            remote_id,
+            store,
+            clock: now_unix,
+        }
+    }
+
+    /// Inject the clock used for `Source::LastSent` (tests).
+    pub fn with_clock(mut self, clock: fn() -> i64) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    fn current(&self) -> AcState {
+        self.store
+            .get(&self.remote_id)
+            .unwrap_or_else(AcState::default_off)
+    }
+
+    /// No network: IR is one-way, so this is only the last command sent.
+    pub async fn get(&self) -> Result<AcState, ErrorInfo> {
+        let mut s = self.current();
+        if !matches!(s.source, Source::LastSent { .. }) {
+            s.source = Source::LastSent { at_unix: 0 };
+        }
+        Ok(s)
+    }
+
+    /// Sends the full resulting state; persists it only after the API confirms.
+    pub async fn send(&self, cmd: Command) -> Result<AcState, ErrorInfo> {
+        let mut next = self.current().apply(&cmd);
+        let body = json!({
+            "power": u8::from(next.power),
+            "mode": mode_code(next.mode),
+            "temp": next.temp_c,
+            "wind": wind_code(next.fan),
+        });
+        let path = format!(
+            "/v1.0/infrareds/{}/air-conditioners/{}/scenes/command",
+            self.hub_id, self.remote_id
+        );
+        self.client.call("POST", &path, &body).await?;
+        next.source = Source::LastSent {
+            at_unix: (self.clock)(),
+        };
+        self.store.put(&self.remote_id, &next)?;
+        Ok(next)
+    }
+}

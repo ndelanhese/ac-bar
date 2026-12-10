@@ -1,0 +1,189 @@
+use ac_bar::drivers::tuya_ir::{sign, sign_with_headers, TuyaCreds, TuyaIrDriver};
+use ac_bar::model::{AcState, Command, ErrorCode, FanSpeed, Mode, Source};
+use ac_bar::store::StateStore;
+use serde_json::json;
+use std::sync::Arc;
+use wiremock::matchers::{body_json, method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const CMD_PATH: &str = "/v1.0/infrareds/hub1/air-conditioners/rem1/scenes/command";
+const NOW: i64 = 1_700_000_000;
+
+fn token_ok() -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({
+        "success": true, "t": 1,
+        "result": {"access_token": "tok", "expire_time": 7200, "refresh_token": "r", "uid": "u"}
+    }))
+}
+fn api_ok() -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({"success": true, "result": true, "t": 1}))
+}
+fn token_invalid() -> ResponseTemplate {
+    ResponseTemplate::new(200)
+        .set_body_json(json!({"success": false, "code": 1010, "msg": "token invalid", "t": 1}))
+}
+
+fn driver(base: &str, dir: &tempfile::TempDir) -> (TuyaIrDriver, Arc<StateStore>) {
+    let store = Arc::new(StateStore::load(&dir.path().join("state.json")).unwrap());
+    let creds = TuyaCreds {
+        access_id: "id".into(),
+        access_secret: "secret".into(),
+        base_url: base.into(),
+    };
+    let d =
+        TuyaIrDriver::new(creds, "hub1".into(), "rem1".into(), store.clone()).with_clock(|| NOW);
+    (d, store)
+}
+
+async fn mount_token(server: &MockServer) {
+    Mock::given(method("GET"))
+        .and(path("/v1.0/token"))
+        .respond_with(token_ok())
+        .mount(server)
+        .await;
+}
+
+async fn count(server: &MockServer, p: &str) -> usize {
+    server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path() == p)
+        .count()
+}
+
+#[test]
+fn sign_matches_tuya_doc_vector() {
+    // Worked examples from https://developer.tuya.com/en/docs/iot/new-singnature?id=Kbw0q34cs2e5g
+    let hdrs = "area_id:29a33e8796834b1efa6\ncall_id:8afdb70ab2ed11eb85290242ac130003\n";
+    let (cid, secret) = ("1KAD46OrT9HafiKdsXeg", "4OHBOnWOqaEC1mWXOpVL3yV50s0qGSRC");
+    let nonce = "5138cc3a9033d69856923fd07b491173";
+    assert_eq!(
+        sign_with_headers(
+            "GET",
+            "/v1.0/token?grant_type=1",
+            "",
+            1588925778000,
+            nonce,
+            cid,
+            secret,
+            None,
+            hdrs
+        ),
+        "9E48A3E93B302EEECC803C7241985D0A34EB944F40FB573C7B5C2A82158AF13E"
+    );
+    assert_eq!(
+        sign_with_headers(
+            "GET",
+            "/v2.0/apps/schema/users?page_no=1&page_size=50",
+            "",
+            1588925778000,
+            nonce,
+            cid,
+            secret,
+            Some("3f4eda2bdec17232f67c0b188af3eec1"),
+            hdrs
+        ),
+        "AE4481C692AA80B25F3A7E12C3A5FD9BBF6251539DD78E565A1A72A508A88784"
+    );
+    // Without Signature-Headers the header block is empty (still deterministic, uppercase hex).
+    let s = sign(
+        "GET",
+        "/v1.0/token?grant_type=1",
+        "",
+        1588925778000,
+        nonce,
+        cid,
+        secret,
+        None,
+    );
+    assert_eq!(s.len(), 64);
+    assert_eq!(s, s.to_uppercase());
+}
+
+#[tokio::test]
+async fn expired_token_triggers_single_refresh_then_retry() {
+    let server = MockServer::start().await;
+    mount_token(&server).await;
+    Mock::given(method("POST"))
+        .and(path(CMD_PATH))
+        .respond_with(token_invalid())
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(CMD_PATH))
+        .respond_with(api_ok())
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _) = driver(&server.uri(), &dir);
+    let st = d.send(Command::SetPower(true)).await.unwrap();
+    assert!(st.power);
+    assert_eq!(count(&server, "/v1.0/token").await, 2); // initial + one refresh
+    assert_eq!(count(&server, CMD_PATH).await, 2);
+}
+
+#[tokio::test]
+async fn second_token_failure_becomes_auth() {
+    let server = MockServer::start().await;
+    mount_token(&server).await;
+    Mock::given(method("POST"))
+        .and(path(CMD_PATH))
+        .respond_with(token_invalid())
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let (d, store) = driver(&server.uri(), &dir);
+    let err = d.send(Command::SetPower(true)).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::Auth);
+    assert_eq!(count(&server, "/v1.0/token").await, 2); // exactly one refresh
+    assert_eq!(count(&server, CMD_PATH).await, 2);
+    assert!(store.get("rem1").is_none()); // nothing persisted on failure
+}
+
+#[tokio::test]
+async fn get_returns_last_sent_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, store) = driver("http://127.0.0.1:1", &dir); // no network
+    let saved = AcState {
+        power: true,
+        temp_c: 22,
+        mode: Mode::Heat,
+        fan: FanSpeed::Low,
+        source: Source::LastSent { at_unix: 42 },
+    };
+    store.put("rem1", &saved).unwrap();
+    assert_eq!(d.get().await.unwrap(), saved);
+    let dir2 = tempfile::tempdir().unwrap();
+    let (d2, _) = driver("http://127.0.0.1:1", &dir2);
+    assert!(matches!(
+        d2.get().await.unwrap().source,
+        Source::LastSent { .. }
+    ));
+}
+
+#[tokio::test]
+async fn send_persists_state_after_ok() {
+    let server = MockServer::start().await;
+    mount_token(&server).await;
+    Mock::given(method("POST"))
+        .and(path(CMD_PATH))
+        .and(body_json(
+            json!({"power": 0, "mode": 0, "temp": 30, "wind": 0}),
+        ))
+        .respond_with(api_ok())
+        .expect(1)
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let (d, store) = driver(&server.uri(), &dir);
+    let st = d.send(Command::SetTemp(99)).await.unwrap(); // clamped to 30, body must carry 30
+    assert_eq!(st.temp_c, 30);
+    assert_eq!(st.source, Source::LastSent { at_unix: NOW });
+    // reload from disk
+    let reloaded = StateStore::load(&dir.path().join("state.json")).unwrap();
+    assert_eq!(reloaded.get("rem1").unwrap(), st);
+    assert_eq!(store.get("rem1").unwrap(), st);
+}
