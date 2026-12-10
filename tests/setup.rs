@@ -391,3 +391,20 @@ fn setup_view_carries_config_and_states_only() {
         assert!(!text.contains(secret));
     }
 }
+
+#[test]
+fn hub_creds_validates_region_and_typed_credentials() {
+    use ac_bar::setup::{hub_creds, HubsRequest};
+    let req = |url: &str, id: &str| HubsRequest {
+        base_url: url.into(),
+        access_id: Some(id.into()),
+        access_secret: Some("secret".into()),
+    };
+    let us = "https://openapi.tuyaus.com";
+    let e = hub_creds(&req("https://evil.example.com", "id"), None).unwrap_err();
+    assert_eq!(e.detail.as_deref(), Some("region_invalid"));
+    let e = hub_creds(&req(us, "has space"), None).unwrap_err();
+    assert_eq!(e.detail.as_deref(), Some("access_id_invalid"));
+    let c = hub_creds(&req(us, "id"), None).unwrap();
+    assert_eq!((c.base_url.as_str(), c.access_id.as_str()), (us, "id"));
+}

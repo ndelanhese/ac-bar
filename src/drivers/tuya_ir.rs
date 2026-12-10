@@ -24,6 +24,13 @@
 //        mode 0 cool/1 heat/2 auto/3 fan/4 dry; wind 0 auto/1 low/2 mid/3 high.
 //        (single-key variant: POST .../air-conditioners/{remote_id}/command {"code":"temp","value":26}).
 //   We always send the full state via scenes/command, since IR AC remotes transmit the whole state.
+// - Hub listing ("Find my hubs"): GET /v2.0/cloud/thing/device ("Query Devices in Project", IoT Core
+//   service; https://developer.tuya.com/en/docs/cloud/734e8088a6?id=Kcspwthd1f5tb). Query
+//   `categories` (up to 5), `last_id` (cursor: last device id of the previous page), `page_size`
+//   (required, max 20). `result` is a bare array of {id, name, customName, category, isOnline, ...}.
+//   IR hubs are category `wnykq` (undocumented by Tuya; Home Assistant's tuya integration lists it
+//   as "Smart WiFi IR Remote"). Errors 28841101 / 28841105 (API not subscribed / not authorized)
+//   and 1106 (permission deny) map to detail tokens the setup screen explains.
 // Doc sign vectors are used in tests/tuya_ir.rs (copied from the doc, via `sign_with_headers`).
 use crate::model::{AcState, Command, ErrorCode, ErrorInfo, FanSpeed, Mode, Source};
 use crate::store::StateStore;
@@ -63,6 +70,9 @@ const CODE_TOKEN_EXPIRED: i64 = 1010;
 const CODE_TOKEN_INVALID: i64 = 1011;
 const CODE_SIGN_INVALID: i64 = 1004;
 const CODE_REQUEST_TIME_INVALID: i64 = 1013;
+const CODE_PERMISSION_DENY: i64 = 1106;
+const CODE_API_NOT_SUBSCRIBED: i64 = 28841101;
+const CODE_API_NOT_AUTHORIZED: i64 = 28841105;
 
 /// Not `Auth`: the credentials are fine, so the UI must not send the user to Settings.
 fn clock_skew() -> ErrorInfo {
@@ -282,6 +292,10 @@ impl Client {
                 }
                 // A retry would carry the same skewed `t`.
                 CODE_REQUEST_TIME_INVALID => return Err(clock_skew()),
+                CODE_API_NOT_SUBSCRIBED | CODE_API_NOT_AUTHORIZED => {
+                    return Err(err(ErrorCode::Remote, SERVICE_NOT_SUBSCRIBED))
+                }
+                CODE_PERMISSION_DENY => return Err(err(ErrorCode::Remote, PERMISSION_DENIED)),
                 _ => return Err(err(ErrorCode::Remote, detail)),
             }
         }
@@ -311,6 +325,111 @@ pub async fn list_remotes(creds: &TuyaCreds, hub_id: &str) -> Result<Vec<RemoteI
                 .collect()
         })
         .unwrap_or_default())
+}
+
+/// Tuya category codes of IR hubs (universal remotes).
+pub const IR_HUB_CATEGORIES: &[&str] = &["wnykq"];
+
+/// Detail tokens of the Tuya permission errors; each has an `error.detail.<token>` locale key.
+pub const DETAIL_TOKENS: &[&str] = &[SERVICE_NOT_SUBSCRIBED, PERMISSION_DENIED];
+/// 28841101 "API is not subscribed", 28841105 "Project is not authorized to use this API".
+const SERVICE_NOT_SUBSCRIBED: &str = "tuya_service_not_subscribed";
+/// 1106 "permission deny" (e.g. the device is not in the project).
+const PERMISSION_DENIED: &str = "tuya_permission_denied";
+/// `/v2.0/cloud/thing/device` page size (documented maximum) and our page cap (200 devices).
+const HUB_PAGE: usize = 20;
+const MAX_HUB_PAGES: usize = 10;
+
+/// One IR hub (blaster) of the cloud project.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct HubInfo {
+    pub id: String,
+    pub name: String,
+    pub online: bool,
+}
+
+pub async fn list_hubs(creds: &TuyaCreds) -> Result<Vec<HubInfo>, ErrorInfo> {
+    hubs(Client::new(creds.clone())).await
+}
+
+/// Same as [`list_hubs`] over a given HTTP client (tests use a `no_proxy` one).
+pub async fn list_hubs_with_client(
+    creds: &TuyaCreds,
+    http: reqwest::Client,
+) -> Result<Vec<HubInfo>, ErrorInfo> {
+    let mut c = Client::new(creds.clone());
+    c.http = Arc::new(move || Ok(http.clone()));
+    hubs(c).await
+}
+
+/// Pages through the project's devices (cursor `last_id`, filtered to IR hub categories by the
+/// cloud and again here) until a short page, a cursor that does not move, or `MAX_HUB_PAGES`.
+async fn hubs(client: Client) -> Result<Vec<HubInfo>, ErrorInfo> {
+    let categories = IR_HUB_CATEGORIES.join(",");
+    let mut out: Vec<HubInfo> = vec![];
+    let mut last: Option<String> = None;
+    for _ in 0..MAX_HUB_PAGES {
+        // Query keys in sorted order: the signature covers the path as sent.
+        let cursor = last
+            .as_deref()
+            .map(|l| format!("&last_id={l}"))
+            .unwrap_or_default();
+        let path = format!(
+            "/v2.0/cloud/thing/device?categories={categories}{cursor}&page_size={HUB_PAGE}"
+        );
+        let res = client.call("GET", &path, &Value::Null).await?;
+        let page = res.as_array().map(Vec::as_slice).unwrap_or_default();
+        for d in page {
+            if let Some(h) = hub(d) {
+                if !out.iter().any(|o| o.id == h.id) {
+                    out.push(h);
+                }
+            }
+        }
+        let next = page.last().and_then(|d| d["id"].as_str());
+        match next {
+            Some(n)
+                if page.len() >= HUB_PAGE
+                    && crate::config::is_valid_tuya_id(n)
+                    && last.as_deref() != Some(n) =>
+            {
+                last = Some(n.to_string())
+            }
+            _ => break,
+        }
+    }
+    Ok(out)
+}
+
+/// An IR hub from one device object, or `None` (other category, bad id). Only id, name and the
+/// online flag are kept: never the local key or IP the cloud also returns.
+fn hub(d: &Value) -> Option<HubInfo> {
+    let id = d["id"]
+        .as_str()
+        .filter(|i| crate::config::is_valid_tuya_id(i))?;
+    if !IR_HUB_CATEGORIES.contains(&d["category"].as_str()?) {
+        return None;
+    }
+    let pick = |k: &str| {
+        d[k].as_str()
+            .map(|s| {
+                s.chars()
+                    .filter(|c| !c.is_control())
+                    .take(64)
+                    .collect::<String>()
+            })
+            .filter(|s| !s.trim().is_empty())
+    };
+    Some(HubInfo {
+        id: id.to_string(),
+        name: pick("customName")
+            .or_else(|| pick("name"))
+            .unwrap_or_else(|| id.to_string()),
+        online: d["isOnline"]
+            .as_bool()
+            .or(d["online"].as_bool())
+            .unwrap_or(false),
+    })
 }
 
 fn mode_code(m: Mode) -> u8 {

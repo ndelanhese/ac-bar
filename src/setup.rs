@@ -131,6 +131,17 @@ pub struct RemotesRequest {
     pub access_secret: Option<Secret>,
 }
 
+/// "Find my hubs": the Tuya region and, when typed, the credentials (else the Keychain ones).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HubsRequest {
+    pub base_url: String,
+    #[serde(default)]
+    pub access_id: Option<Secret>,
+    #[serde(default)]
+    pub access_secret: Option<Secret>,
+}
+
 /// What the setup screen may know about one Keychain item; never its value.
 /// `Unknown`: the Keychain failed on it (or on an earlier item) or was not read yet; a blank
 /// field then means "keep what is stored" and the host decides on Save.
@@ -374,6 +385,23 @@ pub fn remote_creds(
     if hubs.is_empty() || hubs.len() > 4 {
         return Err(invalid("hub_id_invalid"));
     }
+    let creds = tuya_creds(base_url, &req.access_id, &req.access_secret)?;
+    Ok((creds, hubs))
+}
+
+/// Validates the region and resolves the Tuya credentials for "Find my hubs".
+/// Blocking (Keychain): run off the main thread, then call `tuya_ir::list_hubs`.
+pub fn hub_creds(req: &HubsRequest, current_url: Option<&str>) -> Result<TuyaCreds, ErrorInfo> {
+    let base_url = check_base_url(&req.base_url, current_url)?;
+    tuya_creds(base_url, &req.access_id, &req.access_secret)
+}
+
+/// Typed credentials are validated; blank ones come from the Keychain.
+fn tuya_creds(
+    base_url: String,
+    access_id: &Option<Secret>,
+    access_secret: &Option<Secret>,
+) -> Result<TuyaCreds, ErrorInfo> {
     let pick = |typed: &Option<Secret>, name: &str, field: &str| -> Result<String, ErrorInfo> {
         match typed.as_ref().and_then(Secret::value) {
             Some(v) => check_cred(v, field),
@@ -383,12 +411,11 @@ pub fn remote_creds(
             }),
         }
     };
-    let creds = TuyaCreds {
-        access_id: pick(&req.access_id, secrets::TUYA_ACCESS_ID, "access_id")?,
-        access_secret: pick(&req.access_secret, secrets::TUYA_SECRET, "access_secret")?,
+    Ok(TuyaCreds {
+        access_id: pick(access_id, secrets::TUYA_ACCESS_ID, "access_id")?,
+        access_secret: pick(access_secret, secrets::TUYA_SECRET, "access_secret")?,
         base_url,
-    };
-    Ok((creds, hubs))
+    })
 }
 
 /// Lists the virtual remotes of every hub, each tagged with its hub.
