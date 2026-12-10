@@ -52,5 +52,6 @@
   "setup.save": "Save",
   "setup.saved": "Settings saved",
   "tray.tooltip": "{count} of {total} on",
+  "tray.tooltip_one": "{count} of {total} on",
   "tray.quit": "Quit"
 }

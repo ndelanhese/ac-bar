@@ -1,6 +1,7 @@
 // Popover controller: renders AcView[] from the host and posts IPC messages back.
-// Host -> JS: window.acbar.onInit / onState / onError (and optional onShow).
-// JS -> host: window.ipc.postMessage(JSON.stringify(msg)).
+// Host -> JS: window.acbar.onInit / onState / onError / onShow (called on every show).
+// JS -> host: window.ipc.postMessage(JSON.stringify(msg)); get_state, command, open_settings,
+// hide, resize (natural content height, see ui/README.md).
 (function () {
   const L = window.acbarLogic;
   const t = window.i18n.t;
@@ -25,6 +26,14 @@
   function post(msg) {
     if (window.ipc) window.ipc.postMessage(JSON.stringify(msg));
   }
+
+  // The host sizes the window to the content. The popover is capped at 100vh and the list
+  // scrolls, so report the natural height (what the list hides added back), not the box.
+  const heights = L.createHeightReporter(post);
+  const sizeObserver = new ResizeObserver(function () {
+    heights.report(els.popover.offsetHeight - els.list.clientHeight + els.list.scrollHeight);
+  });
+  sizeObserver.observe(els.popover);
 
   const debouncer = L.createTempDebouncer(function (ac, value) {
     // Fold the sent value into the host copy so the number does not snap back before the reply.
@@ -245,6 +254,7 @@
       if (!card) {
         card = createCard(v.id);
         cards.set(v.id, card);
+        sizeObserver.observe(card); // expanding a card inside a capped popover
       }
       // Keep host order without re-inserting nodes that are already in place.
       const at = els.list.children[i];
@@ -253,6 +263,7 @@
     });
     cards.forEach(function (card, id) {
       if (!seen.has(id)) {
+        sizeObserver.unobserve(card);
         card.remove();
         cards.delete(id);
       }
@@ -261,7 +272,7 @@
 
     const ok = views.filter(function (v) { return v.state.ok; });
     const on = ok.filter(function (v) { return v.state.ok.power; }).length;
-    setText(els.summary, ok.length ? t('tray.tooltip', { count: on, total: ok.length }) : '');
+    setText(els.summary, ok.length ? t(on === 1 ? 'tray.tooltip_one' : 'tray.tooltip', { count: on, total: ok.length }) : '');
   }
 
   // ---------- Popover lifecycle ----------
@@ -327,7 +338,7 @@
       render();
       announce(t(L.errorKey(err)));
     },
-    // Optional: the host calls this each time it shows the window again.
+    // The host calls this each time it shows the window.
     onShow: function () {
       playEntrance();
       post({ type: 'get_state' });

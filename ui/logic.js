@@ -37,6 +37,29 @@
     };
   }
 
+  // Coalesces content-height changes to one {type:"resize"} per animation frame, in whole
+  // CSS pixels (rounded up so nothing is clipped), and skips heights already sent.
+  function createHeightReporter(post, opts) {
+    const raf = (opts && opts.raf) || requestAnimationFrame;
+    let latest = null;
+    let sent = null;
+    let scheduled = false;
+    return {
+      report: function (h) {
+        if (!Number.isFinite(h)) return;
+        latest = Math.ceil(h);
+        if (scheduled) return;
+        scheduled = true;
+        raf(function () {
+          scheduled = false;
+          if (latest === sent) return;
+          sent = latest;
+          post({ type: 'resize', height: sent });
+        });
+      },
+    };
+  }
+
   function overlayViews(views, pending) {
     return views.map(function (v) {
       const t = pending[v.id];
@@ -79,6 +102,7 @@
     clampTemp: clampTemp,
     commandMessage: commandMessage,
     createTempDebouncer: createTempDebouncer,
+    createHeightReporter: createHeightReporter,
     overlayViews: overlayViews,
     applyCommand: applyCommand,
     sentAt: sentAt,

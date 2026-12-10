@@ -52,5 +52,6 @@
   "setup.save": "Salvar",
   "setup.saved": "Ajustes salvos",
   "tray.tooltip": "{count} de {total} ligados",
+  "tray.tooltip_one": "{count} de {total} ligado",
   "tray.quit": "Sair"
 }

@@ -134,3 +134,31 @@ test('errorKey falls back to error.unknown for unknown codes', () => {
   assert.equal(L.errorKey({ code: 'weird' }), 'error.unknown');
   assert.equal(L.errorKey(undefined), 'error.unknown');
 });
+
+test('height reporter coalesces per frame, rounds up and skips unchanged heights', () => {
+  const L = load();
+  const frames = [];
+  const sent = [];
+  const rep = L.createHeightReporter((msg) => sent.push(msg), { raf: (fn) => frames.push(fn) });
+  const flush = () => frames.splice(0).forEach((fn) => fn());
+  rep.report(233.2);
+  rep.report(240.4);
+  rep.report(250.1);
+  assert.equal(frames.length, 1, 'one frame scheduled for a burst');
+  assert.equal(sent.length, 0, 'nothing sent before the frame');
+  flush();
+  assert.deepEqual(plain(sent), [{ type: 'resize', height: 251 }]);
+  rep.report(250.9);
+  flush();
+  assert.equal(sent.length, 1, 'same integer height is not re-sent');
+  rep.report(300);
+  rep.report(250.5);
+  flush();
+  assert.equal(sent.length, 1, 'a burst that ends where it started sends nothing');
+  rep.report(528);
+  flush();
+  assert.deepEqual(plain(sent[1]), { type: 'resize', height: 528 });
+  rep.report(NaN);
+  flush();
+  assert.equal(sent.length, 2, 'non-finite heights are ignored');
+});

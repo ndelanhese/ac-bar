@@ -5,7 +5,7 @@
   color-scheme: light dark;
 
   /* Surfaces and ink (neutrals tinted toward hue 255, never pure black/white) */
-  --surface: oklch(97.6% 0.004 255 / 0.8);
+  --surface: oklch(97.6% 0.004 255 / 0.55);   /* tint over native vibrancy; see README */
   --surface-solid: oklch(97.6% 0.004 255);
   --surface-raised: oklch(100% 0 0 / 0.62);      /* expanded card: a lighter layer, not a second glass */
   --edge-highlight: oklch(100% 0 0 / 0.7);       /* 1 px light catching the top edge */
@@ -77,7 +77,7 @@
 /* ---------- Tokens: dark (own values, not an inversion) ---------- */
 @media (prefers-color-scheme: dark) {
   :root {
-    --surface: oklch(23% 0.01 260 / 0.88);
+    --surface: oklch(23% 0.01 260 / 0.6);
     --surface-solid: oklch(23% 0.01 260);
     --surface-raised: oklch(100% 0 0 / 0.06);
     --edge-highlight: oklch(100% 0 0 / 0.14);

@@ -112,3 +112,13 @@ fn param_values_are_emitted_literally() {
     let out = t(&resolve("en"), "tray.tooltip", &[("total", "3"), ("count", "{total}")]);
     assert_eq!(out, "{total} of 3 on");
 }
+
+#[test]
+fn tray_tooltip_has_singular_form_in_every_locale() {
+    let p = [("count", "1"), ("total", "3")];
+    assert_eq!(t(&resolve("en"), "tray.tooltip_one", &p), "1 of 3 on");
+    assert_eq!(t(&resolve("pt-BR"), "tray.tooltip_one", &p), "1 de 3 ligado");
+    for (name, m) in both() {
+        assert!(m.contains_key("tray.tooltip_one"), "{name} lacks tray.tooltip_one");
+    }
+}

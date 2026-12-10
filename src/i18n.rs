@@ -54,6 +54,11 @@ pub fn resolve(tag: &str) -> Locale {
     Locale(found.map_or(LOCALES[0].0, |(t, _)| t))
 }
 
+/// The raw embedded JSON dictionary of `locale` (sent as-is to the UI).
+pub fn dict_json(locale: &Locale) -> &'static str {
+    LOCALES[index(locale)].1
+}
+
 /// System language, read via `sys-locale`; unknown or unsupported -> `en`.
 pub fn detect() -> Locale {
     resolve(&sys_locale::get_locale().unwrap_or_default())
