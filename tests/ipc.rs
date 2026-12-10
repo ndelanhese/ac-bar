@@ -369,7 +369,8 @@ fn midea_cloud_fetch_is_strictly_parsed_and_never_logged() {
     ] {
         assert!(ipc::parse(bad).is_err(), "accepted: {bad}");
     }
-    // Not a setup form: the small cap applies, checked before parsing.
+    // Not a setup form: the 4 KB cap applies. Anything over 16 KB is refused before parsing;
+    // between 4 and 16 KB the message is parsed first (to learn its kind), then refused.
     let big = format!(
         r#"{{"type":"midea_cloud_fetch","id":4,"host":"h","device_id":"1","account":"a","password":"{}"}}"#,
         "x".repeat(MAX_MESSAGE_LEN)
