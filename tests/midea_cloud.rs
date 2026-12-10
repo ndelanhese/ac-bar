@@ -871,12 +871,16 @@ async fn oversize_chunked_body_without_length_is_refused() {
         let _ = sock
             .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
             .await;
-        let chunk = vec![b' '; 16 * 1024];
-        for _ in 0..6 {
+        // Valid JSON over the cap: only the cap can refuse it (without it, login would go on).
+        let body = format!(
+            r#"{{"errorCode":"0","result":{{"loginId":"{}"}}}}"#,
+            "x".repeat(96 * 1024)
+        );
+        for chunk in body.as_bytes().chunks(16 * 1024) {
             let _ = sock
                 .write_all(format!("{:x}\r\n", chunk.len()).as_bytes())
                 .await;
-            let _ = sock.write_all(&chunk).await;
+            let _ = sock.write_all(chunk).await;
             let _ = sock.write_all(b"\r\n").await;
         }
         let _ = sock.write_all(b"0\r\n\r\n").await;
