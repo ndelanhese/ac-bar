@@ -327,6 +327,9 @@ pub async fn list_remotes(creds: &TuyaCreds, hub_id: &str) -> Result<Vec<RemoteI
         .unwrap_or_default())
 }
 
+/// Overall budget of one hub listing (token + every page), below the setup screen's own 15 s.
+pub const HUB_LIST_TIMEOUT: Duration = Duration::from_secs(12);
+
 /// Tuya category codes of IR hubs (universal remotes).
 pub const IR_HUB_CATEGORIES: &[&str] = &["wnykq"];
 
@@ -349,17 +352,28 @@ pub struct HubInfo {
 }
 
 pub async fn list_hubs(creds: &TuyaCreds) -> Result<Vec<HubInfo>, ErrorInfo> {
-    hubs(Client::new(creds.clone())).await
+    within(HUB_LIST_TIMEOUT, hubs(Client::new(creds.clone()))).await
+}
+
+/// `fut` bounded by `limit`; running out is `Unreachable` / `timeout`.
+async fn within<T>(
+    limit: Duration,
+    fut: impl std::future::Future<Output = Result<T, ErrorInfo>>,
+) -> Result<T, ErrorInfo> {
+    tokio::time::timeout(limit, fut)
+        .await
+        .unwrap_or_else(|_| Err(err(ErrorCode::Unreachable, "timeout")))
 }
 
 /// Same as [`list_hubs`] over a given HTTP client (tests use a `no_proxy` one).
 pub async fn list_hubs_with_client(
     creds: &TuyaCreds,
     http: reqwest::Client,
+    limit: Duration,
 ) -> Result<Vec<HubInfo>, ErrorInfo> {
     let mut c = Client::new(creds.clone());
     c.http = Arc::new(move || Ok(http.clone()));
-    hubs(c).await
+    within(limit, hubs(c)).await
 }
 
 /// Pages through the project's devices (cursor `last_id`, filtered to IR hub categories by the
@@ -403,6 +417,12 @@ async fn hubs(client: Client) -> Result<Vec<HubInfo>, ErrorInfo> {
 
 /// An IR hub from one device object, or `None` (other category, bad id). Only id, name and the
 /// online flag are kept: never the local key or IP the cloud also returns.
+/// Bidi embedding/override/isolate controls and LRM/RLM: they could reorder what the setup screen
+/// shows around a hub name.
+fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}')
+}
+
 fn hub(d: &Value) -> Option<HubInfo> {
     let id = d["id"]
         .as_str()
@@ -414,7 +434,7 @@ fn hub(d: &Value) -> Option<HubInfo> {
         d[k].as_str()
             .map(|s| {
                 s.chars()
-                    .filter(|c| !c.is_control())
+                    .filter(|c| !c.is_control() && !is_bidi_control(*c))
                     .take(64)
                     .collect::<String>()
             })

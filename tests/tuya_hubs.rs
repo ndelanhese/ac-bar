@@ -6,6 +6,7 @@ use wiremock::matchers::{method, path, query_param, query_param_is_missing};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const DEVICES: &str = "/v2.0/cloud/thing/device";
+const LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 fn creds(base: &str) -> TuyaCreds {
     TuyaCreds {
@@ -56,7 +57,7 @@ async fn lists_ir_hubs_with_name_and_online_flag() {
         .expect(1)
         .mount(&s)
         .await;
-    let hubs = list_hubs_with_client(&creds(&s.uri()), http())
+    let hubs = list_hubs_with_client(&creds(&s.uri()), http(), LIMIT)
         .await
         .unwrap();
     assert_eq!(
@@ -90,7 +91,7 @@ async fn keeps_only_ir_hub_categories_and_valid_ids() {
         ])))
         .mount(&s)
         .await;
-    let hubs = list_hubs_with_client(&creds(&s.uri()), http())
+    let hubs = list_hubs_with_client(&creds(&s.uri()), http(), LIMIT)
         .await
         .unwrap();
     let ids: Vec<_> = hubs.iter().map(|h| h.id.as_str()).collect();
@@ -117,7 +118,7 @@ async fn follows_last_id_pagination_until_a_short_page() {
         .expect(1)
         .mount(&s)
         .await;
-    let hubs = list_hubs_with_client(&creds(&s.uri()), http())
+    let hubs = list_hubs_with_client(&creds(&s.uri()), http(), LIMIT)
         .await
         .unwrap();
     assert_eq!(hubs.len(), 21);
@@ -136,7 +137,7 @@ async fn pagination_is_bounded_when_the_cursor_never_ends() {
         .respond_with(ok(Value::Array(page)))
         .mount(&s)
         .await;
-    let hubs = list_hubs_with_client(&creds(&s.uri()), http())
+    let hubs = list_hubs_with_client(&creds(&s.uri()), http(), LIMIT)
         .await
         .unwrap();
     assert_eq!(hubs.len(), 20, "deduped");
@@ -158,7 +159,7 @@ async fn empty_project_is_an_empty_list() {
         .respond_with(ok(json!([])))
         .mount(&s)
         .await;
-    assert!(list_hubs_with_client(&creds(&s.uri()), http())
+    assert!(list_hubs_with_client(&creds(&s.uri()), http(), LIMIT)
         .await
         .unwrap()
         .is_empty());
@@ -174,7 +175,7 @@ async fn failing(code: i64) -> ac_bar::model::ErrorInfo {
         )
         .mount(&s)
         .await;
-    list_hubs_with_client(&creds(&s.uri()), http())
+    list_hubs_with_client(&creds(&s.uri()), http(), LIMIT)
         .await
         .unwrap_err()
 }
@@ -210,7 +211,7 @@ async fn reply_never_carries_device_secrets() {
         .respond_with(ok(json!([dev("ebhub0001", "wnykq", "IR", true)])))
         .mount(&s)
         .await;
-    let hubs = list_hubs_with_client(&creds(&s.uri()), http())
+    let hubs = list_hubs_with_client(&creds(&s.uri()), http(), LIMIT)
         .await
         .unwrap();
     let out = serde_json::to_string(&hubs).unwrap();
@@ -218,4 +219,84 @@ async fn reply_never_carries_device_secrets() {
         !out.contains("must-not-leak") && !out.contains("203.0.113.9"),
         "{out}"
     );
+}
+
+#[tokio::test]
+async fn query_keys_stay_sorted_with_the_cursor() {
+    // The signature covers the path as sent: categories < last_id < page_size.
+    let s = server().await;
+    let page1: Vec<Value> = (0..20)
+        .map(|i| dev(&format!("ebhub{i:04}"), "wnykq", "Hub", true))
+        .collect();
+    Mock::given(method("GET"))
+        .and(path(DEVICES))
+        .and(query_param_is_missing("last_id"))
+        .respond_with(ok(Value::Array(page1)))
+        .mount(&s)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(DEVICES))
+        .and(query_param("last_id", "ebhub0019"))
+        .respond_with(ok(json!([])))
+        .mount(&s)
+        .await;
+    list_hubs_with_client(&creds(&s.uri()), http(), LIMIT)
+        .await
+        .unwrap();
+    let queries: Vec<String> = s
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path() == DEVICES)
+        .map(|r| r.url.query().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(
+        queries,
+        vec![
+            "categories=wnykq&page_size=20".to_string(),
+            "categories=wnykq&last_id=ebhub0019&page_size=20".to_string(),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn hub_names_lose_bidi_and_control_characters() {
+    let s = server().await;
+    Mock::given(method("GET"))
+        .and(path(DEVICES))
+        .respond_with(ok(json!([dev(
+            "ebhub0001",
+            "wnykq",
+            "\u{202E}evil\u{2066}name\u{200F}\u{0007}\u{2069}\u{202A}x\u{200E}",
+            true
+        )])))
+        .mount(&s)
+        .await;
+    let hubs = list_hubs_with_client(&creds(&s.uri()), http(), LIMIT)
+        .await
+        .unwrap();
+    assert_eq!(hubs[0].name, "evilnamex");
+}
+
+#[tokio::test]
+async fn a_slow_cloud_is_cut_off_by_the_overall_limit() {
+    let s = server().await;
+    Mock::given(method("GET"))
+        .and(path(DEVICES))
+        .respond_with(ok(json!([])).set_delay(std::time::Duration::from_secs(3)))
+        .mount(&s)
+        .await;
+    let start = std::time::Instant::now();
+    let e = list_hubs_with_client(
+        &creds(&s.uri()),
+        http(),
+        std::time::Duration::from_millis(300),
+    )
+    .await
+    .unwrap_err();
+    assert!(start.elapsed() < std::time::Duration::from_secs(2));
+    assert_eq!(e.code, ErrorCode::Unreachable);
+    assert_eq!(e.detail.as_deref(), Some("timeout"));
+    assert!(ac_bar::drivers::tuya_ir::HUB_LIST_TIMEOUT < std::time::Duration::from_secs(15));
 }
