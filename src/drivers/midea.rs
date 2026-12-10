@@ -37,8 +37,11 @@ use aes::cipher::{BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
 use aes::{Aes128, Aes256, Block};
 use md5::{Digest, Md5};
 use sha2::Sha256;
+use crate::net::{self, Iface};
+use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -56,6 +59,13 @@ fn err(code: ErrorCode, detail: &str) -> ErrorInfo {
     ErrorInfo {
         code,
         detail: Some(detail.into()),
+    }
+}
+/// A classified token (see `net`) when there is one, else the io kind as before.
+fn io_err(e: std::io::Error) -> ErrorInfo {
+    match net::classify_io_error(&e) {
+        Some(t) => err(ErrorCode::Unreachable, t),
+        None => err(ErrorCode::Unreachable, &e.kind().to_string()),
     }
 }
 fn bad(detail: &str) -> ErrorInfo {
@@ -563,8 +573,18 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+pub type ConnectFuture = Pin<Box<dyn Future<Output = std::io::Result<TcpStream>> + Send>>;
+/// Opens the TCP connection, bound to the given interface index when `Some` (injected in tests).
+pub type Connector = fn(SocketAddr, Option<u32>) -> ConnectFuture;
+
+fn real_connector(addr: SocketAddr, iface: Option<u32>) -> ConnectFuture {
+    Box::pin(net::connect_tcp(addr, iface))
+}
+
 pub struct MideaDriver {
     addr: SocketAddr,
+    ifaces: fn() -> Vec<Iface>,
+    connector: Connector,
     device_id: u64,
     token: [u8; 64],
     key: [u8; 32],
@@ -620,7 +640,7 @@ impl Session {
                 .stream
                 .read(&mut chunk)
                 .await
-                .map_err(|e| err(ErrorCode::Unreachable, &e.kind().to_string()))?;
+                .map_err(io_err)?;
             if n == 0 {
                 return Err(err(ErrorCode::Unreachable, "closed"));
             }
@@ -632,7 +652,7 @@ impl Session {
         self.stream
             .write_all(data)
             .await
-            .map_err(|e| err(ErrorCode::Unreachable, &e.kind().to_string()))
+            .map_err(io_err)
     }
 
     /// Send one AA frame and return the first C0 state reply (other frames are skipped).
@@ -661,6 +681,8 @@ impl MideaDriver {
     pub fn new(host: IpAddr, device_id: u64, token: [u8; 64], key: [u8; 32]) -> Self {
         Self {
             addr: SocketAddr::new(host, PORT),
+            ifaces: net::list_interfaces,
+            connector: real_connector,
             device_id,
             token,
             key,
@@ -675,6 +697,13 @@ impl MideaDriver {
         self
     }
 
+    /// Inject the interface lister and the connector (tests).
+    pub fn with_net(mut self, ifaces: fn() -> Vec<Iface>, connector: Connector) -> Self {
+        self.ifaces = ifaces;
+        self.connector = connector;
+        self
+    }
+
     pub fn with_port(mut self, port: u16) -> Self {
         self.addr.set_port(port);
         self
@@ -684,10 +713,12 @@ impl MideaDriver {
         self.msg_id.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
     }
 
-    async fn connect(&self) -> Result<Session, ErrorInfo> {
-        let stream = TcpStream::connect(self.addr)
-            .await
-            .map_err(|e| err(ErrorCode::Unreachable, &e.kind().to_string()))?;
+    /// Binds to the physical interface that owns the host's subnet, if any. Resolved on every
+    /// connect: interfaces change when the VPN connects or disconnects.
+    async fn connect(&self, connected: &AtomicBool) -> Result<Session, ErrorInfo> {
+        let iface = net::interface_for(self.addr.ip(), &(self.ifaces)()).map(|i| i.index);
+        let stream = (self.connector)(self.addr, iface).await.map_err(io_err)?;
+        connected.store(true, Ordering::Relaxed);
         let mut s = Session {
             stream,
             local_key: [0; 32],
@@ -707,14 +738,20 @@ impl MideaDriver {
         &self,
         f: impl AsyncFnOnce(&mut Session) -> Result<T, ErrorInfo>,
     ) -> Result<T, ErrorInfo> {
+        let connected = AtomicBool::new(false);
         tokio::time::timeout(TIMEOUT, async {
-            let mut s = self.connect().await?;
+            let mut s = self.connect(&connected).await?;
             let out = f(&mut s).await;
             let _ = s.stream.shutdown().await;
             out
         })
         .await
-        .map_err(|_| err(ErrorCode::Unreachable, "timeout"))?
+        .map_err(|_| {
+            // Never connected: a network-path problem (VPN, firewall, device off). Connected but
+            // silent: the device, not the network.
+            let t = if connected.load(Ordering::Relaxed) { "timeout" } else { net::CONNECT_TIMEOUT };
+            err(ErrorCode::Unreachable, t)
+        })?
     }
 
     pub async fn get(&self) -> Result<AcState, ErrorInfo> {

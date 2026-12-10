@@ -7,7 +7,13 @@ edition = "2021"
 dirs = "7"
 hex = "0.4"
 hmac = "0.13"
-reqwest = { version = "0.13", features = ["json"] }
+# Defaults spelled out: rustls + rustls-platform-verifier (macOS Keychain trust) and system-proxy.
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "system-proxy", "charset", "http2"] }
+# Direct only to downcast `rustls::Error` when classifying TLS failures (same version reqwest uses).
+rustls = { version = "0.23", default-features = false }
+# `all` enables `bind_device_by_index_v4` (IP_BOUND_IF on macOS).
+socket2 = { version = "0.6", features = ["all"] }
+if-addrs = "0.16"
 serde_json = "1"
 sha2 = "0.11"
 serde = { version = "1", features = ["derive"] }

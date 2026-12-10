@@ -108,6 +108,12 @@
     return err && ERROR_CODES.indexOf(err.code) >= 0 ? 'error.' + err.code : 'error.unknown';
   }
 
+  // Network failure tokens (Rust `net::HINT_TOKENS`): shown as a VPN-aware hint under the error.
+  const HINT_TOKENS = ['no_route', 'connect_timeout', 'connection_refused', 'tls_untrusted', 'proxy_blocked', 'dns_failed'];
+  function hintKey(err) {
+    return err && HINT_TOKENS.indexOf(err.detail) >= 0 ? 'error.hint.' + err.detail : null;
+  }
+
   // Credentials rejected or setup missing: the fix is in Settings, not in retrying.
   function errorAction(err) {
     const code = err && err.code;
@@ -322,5 +328,7 @@
     sentAt: sentAt,
     rowVariant: rowVariant,
     errorKey: errorKey,
+    HINT_TOKENS: HINT_TOKENS,
+    hintKey: hintKey,
   };
 })();

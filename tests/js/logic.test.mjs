@@ -135,6 +135,25 @@ test('errorKey falls back to error.unknown for unknown codes', () => {
   assert.equal(L.errorKey(undefined), 'error.unknown');
 });
 
+test('[RF 6] hintKey maps network tokens to error.hint.<token>, else null', () => {
+  const L = load();
+  for (const t of ['no_route', 'connect_timeout', 'connection_refused', 'tls_untrusted', 'proxy_blocked', 'dns_failed']) {
+    assert.equal(L.hintKey({ code: 'unreachable', detail: t }), 'error.hint.' + t);
+  }
+  assert.equal(L.hintKey({ code: 'unreachable', detail: 'timeout' }), null);
+  assert.equal(L.hintKey({ code: 'unreachable' }), null);
+  assert.equal(L.hintKey({ code: 'auth', detail: '1004: sign invalid' }), null);
+  assert.equal(L.hintKey(undefined), null);
+});
+
+test('[RF 6] every UI hint token has copy in both locales', () => {
+  const L = load();
+  for (const loc of ['en', 'pt-BR']) {
+    const m = JSON.parse(fs.readFileSync(new URL('../../locales/' + loc + '.json', import.meta.url), 'utf8'));
+    for (const t of L.HINT_TOKENS) assert.ok(m['error.hint.' + t], loc + ' lacks error.hint.' + t);
+  }
+});
+
 test('height reporter coalesces per frame, rounds up and skips unchanged heights', () => {
   const L = load();
   const frames = [];

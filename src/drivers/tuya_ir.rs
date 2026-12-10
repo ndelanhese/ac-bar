@@ -150,13 +150,9 @@ struct Client {
 
 impl Client {
     fn new(creds: TuyaCreds) -> Self {
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
-            .build()
-            .expect("reqwest client");
         Self {
             creds,
-            http,
+            http: crate::net::http_client(),
             token: tokio::sync::Mutex::new(None),
         }
     }
@@ -198,7 +194,11 @@ impl Client {
         let resp = req
             .send()
             .await
-            .map_err(|e| err(ErrorCode::Unreachable, e.without_url().to_string()))?;
+            .map_err(|e| ErrorInfo {
+                code: ErrorCode::Unreachable,
+                // A stable token the UI turns into a hint; unclassified failures carry none.
+                detail: crate::net::classify_http_error(&e).map(String::from),
+            })?;
         let status = resp.status();
         resp.json::<Envelope>().await.map_err(|e| {
             err(

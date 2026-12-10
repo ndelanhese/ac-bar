@@ -1,0 +1,277 @@
+//! Network helpers that keep the app working with a corporate VPN connected.
+//!
+//! - `http_client()`: the one reqwest client for the Tuya cloud. reqwest 0.13's `rustls` feature
+//!   verifies with `rustls-platform-verifier` (macOS Security.framework, so a company root CA in
+//!   the Keychain is trusted) and `system-proxy` reads the static HTTP/HTTPS proxy from macOS
+//!   System Configuration (plus `HTTPS_PROXY`-style env vars). PAC/WPAD and the proxy exceptions
+//!   list are NOT evaluated (hyper-util `proxy/mac.rs`); `ac-bar diagnose` says so.
+//! - `interface_for()`: the physical interface whose subnet holds a LAN host, so the Midea socket
+//!   can be bound to it (`IP_BOUND_IF`) and bypass a VPN route that also covers the home subnet.
+//! - Failure classification into stable machine tokens carried in `ErrorInfo.detail`; the UI shows
+//!   `error.hint.<token>`.
+use std::error::Error;
+use std::io;
+use std::net::{IpAddr, SocketAddr};
+use std::num::NonZeroU32;
+use std::time::Duration;
+
+pub type Token = &'static str;
+pub const NO_ROUTE: Token = "no_route";
+pub const CONNECT_TIMEOUT: Token = "connect_timeout";
+pub const CONNECTION_REFUSED: Token = "connection_refused";
+pub const TLS_UNTRUSTED: Token = "tls_untrusted";
+pub const PROXY_BLOCKED: Token = "proxy_blocked";
+pub const DNS_FAILED: Token = "dns_failed";
+/// Every token that has an `error.hint.<token>` locale key.
+pub const HINT_TOKENS: &[Token] = &[
+    NO_ROUTE,
+    CONNECT_TIMEOUT,
+    CONNECTION_REFUSED,
+    TLS_UNTRUSTED,
+    PROXY_BLOCKED,
+    DNS_FAILED,
+];
+
+/// Same timeout the Tuya driver always used.
+pub const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Builder with the app's defaults (also used by `diagnose`).
+pub fn client_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder().timeout(HTTP_TIMEOUT)
+}
+
+pub fn http_client() -> reqwest::Client {
+    client_builder().build().expect("reqwest client")
+}
+
+/// One address of one interface (an interface with several addresses appears several times).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Iface {
+    pub name: String,
+    pub index: u32,
+    pub addr: IpAddr,
+    pub prefix_len: u8,
+    pub point_to_point: bool,
+    /// IFF_RUNNING.
+    pub up: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterfaceInfo {
+    pub name: String,
+    pub index: u32,
+}
+
+// ponytail: name heuristic; BSD names are not API (TN3179), so the point-to-point flag is the real
+// guard and this list only catches virtual interfaces that look like Ethernet. utun/ipsec/ppp/tun/
+// tap/gif = VPN and tunnels; awdl/llw = AirDrop peer-to-peer Wi-Fi; lo = loopback.
+const TUNNEL_PREFIXES: &[&str] = &[
+    "utun", "ipsec", "ppp", "tun", "tap", "gif", "awdl", "llw", "lo",
+];
+
+pub fn is_tunnel_or_virtual(i: &Iface) -> bool {
+    i.point_to_point
+        || i.addr.is_loopback()
+        || TUNNEL_PREFIXES.iter().any(|p| {
+            i.name
+                .strip_prefix(p)
+                .is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit()))
+        })
+}
+
+fn contains(i: &Iface, host: IpAddr) -> bool {
+    match (i.addr, host) {
+        (IpAddr::V4(a), IpAddr::V4(h)) if i.prefix_len <= 32 => {
+            let mask = u32::MAX
+                .checked_shl(32 - u32::from(i.prefix_len))
+                .unwrap_or(0);
+            u32::from(a) & mask == u32::from(h) & mask
+        }
+        _ => false,
+    }
+}
+
+/// The up, non-tunnel interface whose IPv4 subnet contains `host`: longest prefix wins, then the
+/// lowest index (deterministic when Wi-Fi and Ethernet share a LAN). IPv6 hosts are not bound.
+pub fn interface_for(host: IpAddr, ifaces: &[Iface]) -> Option<InterfaceInfo> {
+    if host.is_loopback() {
+        return None;
+    }
+    ifaces
+        .iter()
+        .filter(|i| i.up && i.index != 0 && !is_tunnel_or_virtual(i) && contains(i, host))
+        .min_by_key(|i| (std::cmp::Reverse(i.prefix_len), i.index))
+        .map(|i| InterfaceInfo {
+            name: i.name.clone(),
+            index: i.index,
+        })
+}
+
+/// The real interface list (getifaddrs via `if-addrs`). Empty on error: callers fall back to the
+/// default route.
+pub fn list_interfaces() -> Vec<Iface> {
+    if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|i| {
+            let (addr, prefix_len) = match &i.addr {
+                if_addrs::IfAddr::V4(a) => (IpAddr::V4(a.ip), a.prefixlen),
+                if_addrs::IfAddr::V6(a) => (IpAddr::V6(a.ip), a.prefixlen),
+            };
+            Iface {
+                up: i.is_oper_up(),
+                point_to_point: i.is_p2p(),
+                index: i.index.unwrap_or(0),
+                name: i.name,
+                addr,
+                prefix_len,
+            }
+        })
+        .collect()
+}
+
+fn tcp_socket(addr: SocketAddr) -> io::Result<socket2::Socket> {
+    socket2::Socket::new(
+        socket2::Domain::for_address(addr),
+        socket2::Type::STREAM,
+        Some(socket2::Protocol::TCP),
+    )
+}
+
+fn bind(sock: &socket2::Socket, addr: SocketAddr, iface: u32) -> io::Result<()> {
+    let i = NonZeroU32::new(iface).ok_or(io::ErrorKind::InvalidInput)?;
+    match addr {
+        SocketAddr::V4(_) => sock.bind_device_by_index_v4(Some(i)),
+        SocketAddr::V6(_) => Err(io::ErrorKind::Unsupported.into()),
+    }
+}
+
+/// Binds a throwaway socket to `iface` and reads the option back (no traffic). Lets diagnose
+/// tell "bound and connected" apart from "binding silently failed".
+pub fn check_bind(addr: SocketAddr, iface: u32) -> io::Result<()> {
+    let sock = tcp_socket(addr)?;
+    bind(&sock, addr, iface)?;
+    match sock.device_index_v4()? {
+        Some(i) if i.get() == iface => Ok(()),
+        _ => Err(io::ErrorKind::Other.into()),
+    }
+}
+
+/// TCP connect, bound to `iface` (IP_BOUND_IF) when given. If binding fails (the interface just
+/// went away), connect unbound: the default route is still worth a try.
+pub async fn connect_tcp(
+    addr: SocketAddr,
+    iface: Option<u32>,
+) -> io::Result<tokio::net::TcpStream> {
+    let sock = tcp_socket(addr)?;
+    if let Some(i) = iface {
+        let _ = bind(&sock, addr, i);
+    }
+    sock.set_nonblocking(true)?;
+    tokio::net::TcpSocket::from_std_stream(sock.into())
+        .connect(addr)
+        .await
+}
+
+// macOS errno values (sys/errno.h).
+const ENETUNREACH: i32 = 51;
+const EHOSTUNREACH: i32 = 65;
+
+/// EHOSTUNREACH ("No route to host") is also what a denied macOS Local Network permission may
+/// look like, so it folds into `no_route` and the hint mentions both causes.
+pub fn classify_io_error(e: &io::Error) -> Option<Token> {
+    if matches!(e.raw_os_error(), Some(ENETUNREACH | EHOSTUNREACH)) {
+        return Some(NO_ROUTE);
+    }
+    match e.kind() {
+        io::ErrorKind::NetworkUnreachable | io::ErrorKind::HostUnreachable => Some(NO_ROUTE),
+        io::ErrorKind::TimedOut => Some(CONNECT_TIMEOUT),
+        io::ErrorKind::ConnectionRefused => Some(CONNECTION_REFUSED),
+        _ => None,
+    }
+}
+
+/// Walks an error chain. `io::Error::source()` skips a wrapped custom error, so each io::Error is
+/// also opened with `get_ref()` (that is where tokio-rustls puts the `rustls::Error`).
+pub fn classify_error_chain(e: &(dyn Error + 'static)) -> Option<Token> {
+    let mut cur = Some(e);
+    while let Some(err) = cur {
+        if let Some(r) = err.downcast_ref::<rustls::Error>() {
+            if matches!(r, rustls::Error::InvalidCertificate(_)) {
+                return Some(TLS_UNTRUSTED);
+            }
+        }
+        // ponytail: hyper-util's TunnelError is not exported; its Display prefix is the only handle.
+        if err.to_string().starts_with("tunnel error") {
+            return Some(PROXY_BLOCKED);
+        }
+        if let Some(io) = err.downcast_ref::<io::Error>() {
+            if let Some(t) = classify_io_error(io) {
+                return Some(t);
+            }
+            // HTTP path only (not in classify_io_error: a mid-exchange reset from the Midea unit is
+            // not a network-path problem). A reset while connecting to the cloud is a middlebox
+            // (proxy, firewall, category filter) dropping the connection.
+            if io.kind() == io::ErrorKind::ConnectionReset {
+                return Some(PROXY_BLOCKED);
+            }
+            if let Some(inner) = io.get_ref() {
+                if let Some(t) = classify_error_chain(inner) {
+                    return Some(t);
+                }
+            }
+        }
+        cur = err.source();
+    }
+    None
+}
+
+pub fn classify_http_error(e: &reqwest::Error) -> Option<Token> {
+    if e.is_timeout() {
+        return Some(CONNECT_TIMEOUT);
+    }
+    if e.is_dns() {
+        return Some(DNS_FAILED);
+    }
+    classify_error_chain(e)
+}
+
+/// Issuer common name of a DER certificate (diagnostics only). Minimal DER walk:
+/// Certificate > tbsCertificate > [version] serial signature issuer.
+pub fn issuer_common_name(der: &[u8]) -> Option<String> {
+    // Returns (tag, content, rest).
+    fn tlv(b: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+        let (&tag, b) = b.split_first()?;
+        let (&l, mut b) = b.split_first()?;
+        let len = if l < 0x80 {
+            l as usize
+        } else {
+            let n = (l & 0x7f) as usize;
+            if n == 0 || n > 4 || b.len() < n {
+                return None;
+            }
+            let v = b[..n].iter().fold(0usize, |a, &x| (a << 8) | x as usize);
+            b = &b[n..];
+            v
+        };
+        (b.len() >= len).then(|| (tag, &b[..len], &b[len..]))
+    }
+    let (_, cert, _) = tlv(der)?;
+    let (_, mut tbs, _) = tlv(cert)?;
+    if tbs.first() == Some(&0xA0) {
+        tbs = tlv(tbs)?.2; // explicit version
+    }
+    let tbs = tlv(tbs)?.2; // serial
+    let tbs = tlv(tbs)?.2; // signature algorithm
+    let (_, mut rdns, _) = tlv(tbs)?; // issuer Name
+    while let Some((_, set, rest)) = tlv(rdns) {
+        let (_, atv, _) = tlv(set)?;
+        let (_, oid, value) = tlv(atv)?;
+        if oid == [0x55, 0x04, 0x03] {
+            let (_, v, _) = tlv(value)?;
+            return String::from_utf8(v.to_vec()).ok();
+        }
+        rdns = rest;
+    }
+    None
+}

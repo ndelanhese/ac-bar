@@ -439,7 +439,9 @@
         const e = r.err || {};
         const field = L.fieldForDetail(e.detail);
         if (field) setFieldError(field, e.detail);
-        setStatus(els.remotesStatus, tx(['error.detail.' + e.detail, 'setup.remotes.error.' + e.code, L.errorKey(e)]), 'error');
+        const hint = L.hintKey(e);
+        const msg = tx(['error.detail.' + e.detail, 'setup.remotes.error.' + e.code, L.errorKey(e)]);
+        setStatus(els.remotesStatus, hint ? msg + ' ' + t(hint) : msg, 'error');
       }
       opts.measure();
     }

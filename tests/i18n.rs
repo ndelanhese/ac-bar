@@ -174,3 +174,13 @@ fn secret_unknown_key_in_every_locale() {
         }
     }
 }
+
+#[test]
+fn rf6_every_hint_token_has_locale_key() {
+    // [RF 6] Every network failure token the drivers emit has VPN-aware hint copy in both locales.
+    for token in ac_bar::net::HINT_TOKENS {
+        for (loc, m) in both() {
+            assert!(m.contains_key(&format!("error.hint.{token}")), "{loc} lacks error.hint.{token}");
+        }
+    }
+}

@@ -223,6 +223,10 @@
       const isSetup = L.errorAction(err) === 'settings';
       card.dataset.action = isSetup ? 'settings' : 'retry';
       setText(q(card, '.notice-text'), t(L.errorKey(err)));
+      const hint = L.hintKey(err);
+      const hintEl = q(card, '.notice-hint');
+      hintEl.hidden = !hint;
+      setText(hintEl, hint ? t(hint) : '');
       const action = isSetup ? t('app.open_settings') : t('status.retry');
       setText(q(card, '.notice-action-label'), action);
       q(card, '.notice-action').setAttribute('title', action);

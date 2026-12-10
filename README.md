@@ -240,7 +240,72 @@ each **Save** or **Load remotes** may ask once per Keychain item it needs.)
 
 ## Corporate VPN
 
-TODO (Task 10): behavior and setup with a corporate VPN connected.
+ac-bar is meant to keep working with a company VPN connected. A VPN can break the two paths in
+different ways, and the app handles each one:
+
+- **Midea (local network).** Before each connection the app looks for the physical interface
+  (Wi-Fi or Ethernet, never a `utun`/`ipsec`/`ppp` tunnel) whose subnet contains the unit's IP and
+  binds the socket to it (macOS `IP_BOUND_IF`). This beats a VPN route that also covers your home
+  range (many VPNs push routes such as `192.168.0.0/16`). With no matching interface, the normal
+  default route is used. The interface is chosen again on every connection, so connecting or
+  disconnecting the VPN needs no restart.
+- **Tuya (cloud).** HTTPS uses the macOS trust store (a company root CA installed in the Keychain
+  is trusted, so TLS inspection works if IT installed its certificate) and the system HTTP/HTTPS
+  proxy from *System Settings > Network > Proxies* (or `HTTPS_PROXY`).
+- **Clear errors.** When something fails, the popover adds a hint under the error saying what most
+  likely happened and what to do.
+
+### Run the diagnostics
+
+```sh
+target/bundle/ac-bar.app/Contents/MacOS/ac-bar diagnose   # or the copy in /Applications, or: cargo run -- diagnose
+```
+
+It reads `~/.config/ac-bar/config.toml` (no Keychain access, prints no secrets) and prints:
+the interfaces with their subnets (physical or tunnel), which interface owns the default route,
+the system proxy (host:port only), then per AC:
+
+- **Midea:** a TCP connect to `<ip>:6444`, closed right away with no handshake, bound to the chosen
+  interface (what the app does) and again via the default route for comparison. Each probe briefly
+  uses the unit's single connection, so close the Midea phone app first.
+- **Tuya:** an HTTPS request to the data center root: HTTP status, whether the certificate chain is
+  trusted plus the issuer's common name, and whether a proxy is used.
+
+It ends with one `VERDICT <name>: <token>` line per AC (`ok` or a token below). The exit code is 0
+when every AC passes, 1 otherwise. Run it with the VPN on and off and compare.
+
+Commands run from Terminal are exempt from macOS Local Network privacy, so diagnose can pass while
+the app fails. In that case check *System Settings > Privacy & Security > Local Network* for ac-bar.
+
+| Token | Meaning | What to try |
+|---|---|---|
+| `no_route` | No network route to the host (ENETUNREACH/EHOSTUNREACH). A denied Local Network permission may look the same. | Allow ac-bar under *Privacy & Security > Local Network*. Ask IT to allow local network access / split tunneling, or disconnect the VPN. |
+| `connect_timeout` | No answer while connecting: traffic dropped by a VPN or firewall, or the device is off or elsewhere. | Try with the VPN off. If it works, ask IT for local network access. Check the IP. |
+| `connection_refused` | The connection was rejected: a VPN or firewall rule, or for Midea another app holding the single connection, or the IP is another device. | Try with the VPN off; close the Midea app; check the DHCP reservation. |
+| `tls_untrusted` | Something (usually TLS inspection on the VPN or proxy) presented a certificate macOS doesn't trust. | Ask IT to install the company root CA in the Keychain, or to exempt the Tuya cloud from inspection. |
+| `proxy_blocked` | A proxy refused the tunnel to the Tuya cloud, or a firewall/filter reset the connection. | Ask IT to allow `openapi.tuya*.com` (your data center). |
+| `dns_failed` | The Tuya cloud name could not be resolved. | Check the internet connection; ask IT whether company DNS blocks it. |
+
+### What to ask IT
+
+- Allow **local network access** while the VPN is connected (often called *split tunneling* or
+  *allow LAN access*) for your home subnet, for example `192.168.0.0/24`.
+- If the company inspects TLS: make sure the company root CA is installed and trusted in the macOS
+  Keychain, or exempt the Tuya cloud host from inspection.
+- If a proxy is required: allow the Tuya data center host your account uses.
+
+### Limits
+
+- The app cannot override a VPN policy that blocks local network access. Binding to the physical
+  interface only helps when the block is a route; a firewall rule enforced by the VPN client
+  (common with "disable local network access" policies) still wins.
+- Proxy auto-configuration (PAC files and auto-discovery) is not evaluated: only a fixed
+  HTTP/HTTPS proxy or `HTTPS_PROXY` is used. Diagnose says when PAC is on. Proxy exception lists
+  are not read either.
+- The Midea host must be an IPv4 address on a subnet of a physical interface for binding to apply.
+- macOS tracks the Local Network permission by code signature; ad-hoc signed local builds may ask
+  again after a rebuild. The first connection can be denied while the system prompt is still
+  showing: press Retry after answering it.
 
 ## Project layout
 

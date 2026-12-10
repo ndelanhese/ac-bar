@@ -128,5 +128,11 @@
   "tray.tooltip": "{count} de {total} ligados",
   "tray.tooltip_one": "{count} de {total} ligado",
   "tray.quit": "Sair",
-  "plist.local_network": "O ac-bar conversa com seu ar-condicionado Midea na sua rede local."
+  "plist.local_network": "O ac-bar conversa com seu ar-condicionado Midea na sua rede local.",
+  "error.hint.no_route": "Seu Mac não encontra um caminho de rede até ele. A VPN da empresa pode estar bloqueando sua rede de casa: peça à TI para liberar o acesso à rede local (split tunneling) ou desconecte a VPN. Permita também o ac-bar em Ajustes do Sistema > Privacidade e Segurança > Rede Local.",
+  "error.hint.connect_timeout": "A conexão ficou sem resposta. Uma VPN ou firewall pode estar descartando o tráfego, ou o aparelho está desligado ou em outra rede. Tente com a VPN desconectada; se funcionar, peça à TI para liberar o acesso à rede local.",
+  "error.hint.connection_refused": "A conexão foi recusada. Uma regra de VPN ou firewall pode estar rejeitando; tente com a VPN desconectada. O Midea também aceita só uma conexão por vez, então outro app pode estar usando o aparelho, ou o endereço aponta para outro aparelho.",
+  "error.hint.tls_untrusted": "Um equipamento da rede está interceptando conexões seguras e o certificado dele não é confiável. O certificado da empresa pode estar faltando nas Chaves do macOS: peça à TI para instalá-lo ou desconecte a VPN.",
+  "error.hint.proxy_blocked": "Um proxy ou firewall desta rede bloqueou a conexão com a nuvem da Tuya. Peça à TI para liberar o endereço da nuvem da Tuya ou desconecte a VPN.",
+  "error.hint.dns_failed": "Não foi possível encontrar o endereço da nuvem da Tuya. Uma VPN ou o DNS da empresa pode estar bloqueando: confira sua conexão com a internet ou tente com a VPN desconectada."
 }

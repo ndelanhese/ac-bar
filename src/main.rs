@@ -14,6 +14,7 @@
 //! `Arc` replacement: work already running on the old service finishes on it, and snapshots
 //! taken from an older service are dropped (generation check).
 //!
+//! Subcommand: `ac-bar diagnose` prints a network report (VPN troubleshooting) and exits; no GUI.
 //! Flags: `--demo` (fake in-memory ACs; never touches the Keychain or config.toml). Env: `AC_BAR_EXIT_AFTER_MS=<n>` exits after n ms,
 //! `AC_BAR_SHOW_ON_START=1` opens the popover at launch, `AC_BAR_DEBUG=1` logs IPC/focus
 //! events (message kinds and sizes only, never payloads).
@@ -598,6 +599,9 @@ impl App {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("diagnose") {
+        std::process::exit(ac_bar::diagnose::main());
+    }
     let demo = std::env::args().skip(1).any(|a| a == "--demo");
     let debug = debug();
     let locale = i18n::detect();

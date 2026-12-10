@@ -302,3 +302,89 @@ fn debug_redacts_secrets() {
     assert!(!s.contains(v["params"]["key"].as_str().unwrap()));
     assert!(!s.contains("[0, 1, 2"), "{s}");
 }
+
+// ---------- VPN: interface binding and classified connect errors ----------
+
+use ac_bar::drivers::midea::ConnectFuture;
+use ac_bar::net::Iface;
+use std::net::SocketAddr;
+use std::sync::Mutex;
+
+fn lan_ifaces() -> Vec<Iface> {
+    let i = |name: &str, index, addr: &str, prefix_len, point_to_point| Iface {
+        name: name.into(),
+        index,
+        addr: addr.parse().unwrap(),
+        prefix_len,
+        point_to_point,
+        up: true,
+    };
+    vec![i("utun3", 30, "192.168.200.2", 16, true), i("en0", 7, "192.168.1.10", 24, false)]
+}
+
+static BOUND: Mutex<Vec<(SocketAddr, Option<u32>)>> = Mutex::new(Vec::new());
+fn refusing_connector(addr: SocketAddr, iface: Option<u32>) -> ConnectFuture {
+    BOUND.lock().unwrap().push((addr, iface));
+    Box::pin(async { Err(std::io::ErrorKind::ConnectionRefused.into()) })
+}
+
+fn lan_driver(host: &str) -> MideaDriver {
+    let v = vectors();
+    MideaDriver::new(
+        host.parse().unwrap(),
+        v["params"]["device_id"].as_u64().unwrap(),
+        arr(&v["params"]["token"]),
+        arr(&v["params"]["key"]),
+    )
+}
+
+#[tokio::test]
+async fn midea_binds_to_interface_when_available() {
+    // [RF 6] The interface list is read at connect time; en0 owns the host's /24, the tunnel is skipped.
+    let e = lan_driver("192.168.1.50")
+        .with_net(lan_ifaces, refusing_connector)
+        .get()
+        .await
+        .unwrap_err();
+    assert_eq!((e.code, e.detail.as_deref()), (ErrorCode::Unreachable, Some("connection_refused")));
+    // A host on no physical subnet: default route (unbound).
+    let _ = lan_driver("10.9.9.9").with_net(lan_ifaces, refusing_connector).get().await;
+    let got = BOUND.lock().unwrap().clone();
+    assert!(got.contains(&("192.168.1.50:6444".parse().unwrap(), Some(7))), "{got:?}");
+    assert!(got.contains(&("10.9.9.9:6444".parse().unwrap(), None)), "{got:?}");
+}
+
+fn hanging_connector(_: SocketAddr, _: Option<u32>) -> ConnectFuture {
+    Box::pin(std::future::pending())
+}
+
+#[tokio::test]
+async fn connect_that_never_completes_is_connect_timeout_within_budget() {
+    let t = Instant::now();
+    let e = lan_driver("192.168.1.50")
+        .with_net(lan_ifaces, hanging_connector)
+        .get()
+        .await
+        .unwrap_err();
+    assert_eq!((e.code, e.detail.as_deref()), (ErrorCode::Unreachable, Some("connect_timeout")));
+    assert!(t.elapsed() < Duration::from_millis(3500));
+}
+
+#[tokio::test]
+async fn silent_peer_after_connect_is_plain_timeout_and_refused_is_classified() {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let _hold = tokio::spawn(async move {
+        let (s, _) = l.accept().await.unwrap();
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        drop(s);
+    });
+    // Connected, then silent: not a network-path problem, so no VPN hint token.
+    assert_eq!(driver(port).get().await.unwrap_err().detail.as_deref(), Some("timeout"));
+
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    assert_eq!(
+        driver(port).get().await.unwrap_err().detail.as_deref(),
+        Some("connection_refused")
+    );
+}

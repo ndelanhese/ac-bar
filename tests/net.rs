@@ -1,0 +1,256 @@
+//! Pure network helpers: interface choice for the Midea LAN socket and error classification.
+//! No real network beyond loopback.
+use ac_bar::net::{self, Iface};
+use std::io;
+use std::net::IpAddr;
+
+fn iface(name: &str, index: u32, addr: &str, prefix: u8) -> Iface {
+    Iface {
+        name: name.into(),
+        index,
+        addr: addr.parse().unwrap(),
+        prefix_len: prefix,
+        point_to_point: name.starts_with("utun"),
+        up: true,
+    }
+}
+
+fn host(s: &str) -> IpAddr {
+    s.parse().unwrap()
+}
+
+#[test]
+fn rf6_interface_for_picks_physical_subnet_not_tunnel() {
+    // [RF 6] A full-tunnel VPN: utun3 holds the default route and a broad private route.
+    let list = vec![
+        iface("lo0", 1, "127.0.0.1", 8),
+        iface("utun3", 30, "10.0.0.2", 32),
+        // VPN pushes 192.168/16: a tunnel must never be chosen, even when it "contains" the host.
+        iface("utun4", 31, "192.168.200.1", 16),
+        iface("en0", 7, "192.168.1.10", 24),
+    ];
+    let got = net::interface_for(host("192.168.1.50"), &list).unwrap();
+    assert_eq!((got.name.as_str(), got.index), ("en0", 7));
+
+    // Outside every physical subnet: default route.
+    assert_eq!(net::interface_for(host("192.168.2.50"), &list), None);
+    assert_eq!(net::interface_for(host("8.8.8.8"), &list), None);
+    // Loopback is never a candidate (tests talk to 127.0.0.1 unbound).
+    assert_eq!(net::interface_for(host("127.0.0.1"), &list), None);
+
+    // /16 mask.
+    let wide = vec![iface("en1", 9, "10.20.0.5", 16)];
+    assert_eq!(
+        net::interface_for(host("10.20.99.1"), &wide).unwrap().name,
+        "en1"
+    );
+    assert_eq!(net::interface_for(host("10.21.0.1"), &wide), None);
+
+    // IPv6 host: no panic, no binding (the Midea host is IPv4).
+    let v6 = vec![
+        iface("en0", 7, "fe80::1", 64),
+        iface("en0", 7, "192.168.1.10", 24),
+    ];
+    assert_eq!(net::interface_for(host("fe80::2"), &v6), None);
+
+    // Two physical candidates: the most specific mask wins, whatever the order.
+    let two = vec![
+        iface("en5", 12, "10.0.0.9", 8),
+        iface("en6", 13, "10.1.2.9", 24),
+    ];
+    assert_eq!(
+        net::interface_for(host("10.1.2.50"), &two).unwrap().name,
+        "en6"
+    );
+    let rev: Vec<_> = two.into_iter().rev().collect();
+    assert_eq!(
+        net::interface_for(host("10.1.2.50"), &rev).unwrap().name,
+        "en6"
+    );
+
+    // Wi-Fi and Ethernet on the same /24 (common at a desk): deterministic, lowest index first.
+    let same = vec![
+        iface("en8", 25, "10.0.5.20", 24),
+        iface("en0", 15, "10.0.5.21", 24),
+    ];
+    assert_eq!(
+        net::interface_for(host("10.0.5.50"), &same).unwrap().name,
+        "en0"
+    );
+
+    // Down interfaces and tunnels by flag (unknown name) are skipped.
+    let mut down = iface("en0", 7, "192.168.1.10", 24);
+    down.up = false;
+    let mut p2p = iface("vpn0", 40, "192.168.1.1", 24);
+    p2p.point_to_point = true;
+    assert_eq!(net::interface_for(host("192.168.1.50"), &[down, p2p]), None);
+}
+
+#[test]
+fn tunnel_heuristic_by_name_and_flag() {
+    for n in [
+        "utun0", "ipsec1", "ppp0", "tun2", "tap0", "gif0", "awdl0", "llw0", "lo0",
+    ] {
+        assert!(
+            net::is_tunnel_or_virtual(&iface(n, 1, "10.0.0.1", 24)),
+            "{n}"
+        );
+    }
+    for n in ["en0", "en8", "bridge0"] {
+        assert!(
+            !net::is_tunnel_or_virtual(&iface(n, 1, "10.0.0.1", 24)),
+            "{n}"
+        );
+    }
+}
+
+#[test]
+fn rf6_error_classification_maps_io_errors() {
+    let os = io::Error::from_raw_os_error;
+    assert_eq!(
+        net::classify_io_error(&os(libc_enetunreach())),
+        Some(net::NO_ROUTE)
+    );
+    assert_eq!(
+        net::classify_io_error(&os(libc_ehostunreach())),
+        Some(net::NO_ROUTE)
+    );
+    assert_eq!(
+        net::classify_io_error(&io::Error::from(io::ErrorKind::TimedOut)),
+        Some(net::CONNECT_TIMEOUT)
+    );
+    assert_eq!(
+        net::classify_io_error(&io::Error::from(io::ErrorKind::ConnectionRefused)),
+        Some(net::CONNECTION_REFUSED)
+    );
+    // Unknown kinds stay unclassified (no hint shown).
+    assert_eq!(net::classify_io_error(&io::Error::other("x")), None);
+}
+
+// macOS errno values (sys/errno.h): ENETUNREACH 51, EHOSTUNREACH 65.
+fn libc_enetunreach() -> i32 {
+    51
+}
+fn libc_ehostunreach() -> i32 {
+    65
+}
+
+/// A wrapper error with a source, like hyper's layers.
+#[derive(Debug)]
+struct Wrap(&'static str, Box<dyn std::error::Error + Send + Sync>);
+impl std::fmt::Display for Wrap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for Wrap {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.1.as_ref())
+    }
+}
+
+#[derive(Debug)]
+struct Leaf(&'static str);
+impl std::fmt::Display for Leaf {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for Leaf {}
+
+#[test]
+fn rf6_error_chain_classification() {
+    // Certificate error: tokio-rustls wraps it as io::Error(InvalidData, rustls::Error).
+    let tls = io::Error::new(
+        io::ErrorKind::InvalidData,
+        rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer),
+    );
+    let e = Wrap("client error (Connect)", Box::new(tls));
+    assert_eq!(net::classify_error_chain(&e), Some(net::TLS_UNTRUSTED));
+
+    // Proxy CONNECT refused (hyper-util TunnelError is private: matched by its Display prefix).
+    let e = Wrap(
+        "client error (Connect)",
+        Box::new(Leaf("tunnel error: unsuccessful")),
+    );
+    assert_eq!(net::classify_error_chain(&e), Some(net::PROXY_BLOCKED));
+
+    // io errors deeper in the chain.
+    let e = Wrap(
+        "client error (Connect)",
+        Box::new(Wrap(
+            "tcp connect error",
+            Box::new(io::Error::from_raw_os_error(65)),
+        )),
+    );
+    assert_eq!(net::classify_error_chain(&e), Some(net::NO_ROUTE));
+
+    // A reset during connect/TLS on the cloud path: a middlebox dropped it (filtering).
+    let e = Wrap(
+        "client error (Connect)",
+        Box::new(io::Error::from(io::ErrorKind::ConnectionReset)),
+    );
+    assert_eq!(net::classify_error_chain(&e), Some(net::PROXY_BLOCKED));
+    // ...but a bare reset is not a path problem for the Midea socket.
+    assert_eq!(
+        net::classify_io_error(&io::Error::from(io::ErrorKind::ConnectionReset)),
+        None
+    );
+
+    assert_eq!(net::classify_error_chain(&Leaf("other")), None);
+}
+
+#[tokio::test]
+async fn classify_http_error_on_real_reqwest_errors() {
+    // Refused: a loopback port nobody listens on.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let e = net::http_client()
+        .get(format!("https://127.0.0.1:{port}/"))
+        .send()
+        .await
+        .unwrap_err();
+    assert_eq!(net::classify_http_error(&e), Some(net::CONNECTION_REFUSED));
+
+    // Timeout: a peer that accepts and never answers, with a short client timeout.
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    let _hold = tokio::spawn(async move {
+        let (_s, _) = l.accept().await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    });
+    let c = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_millis(200))
+        .build()
+        .unwrap();
+    let e = c.get(format!("http://{addr}/")).send().await.unwrap_err();
+    assert_eq!(net::classify_http_error(&e), Some(net::CONNECT_TIMEOUT));
+}
+
+#[test]
+fn issuer_common_name_from_der() {
+    let der = include_bytes!("fixtures/test_cert.der");
+    assert_eq!(
+        net::issuer_common_name(der).as_deref(),
+        Some("ac-bar Test Root CA")
+    );
+    assert_eq!(net::issuer_common_name(&[0x30, 0x03, 0x02, 0x01]), None);
+}
+
+#[test]
+fn bind_to_a_real_physical_interface_reads_back() {
+    // Zero traffic: create a socket, set IP_BOUND_IF, read it back. Skipped without a physical IPv4.
+    let list = net::list_interfaces();
+    let Some(i) = list
+        .iter()
+        .find(|i| i.addr.is_ipv4() && i.up && !net::is_tunnel_or_virtual(i))
+    else {
+        return;
+    };
+    let addr = "192.0.2.1:6444".parse().unwrap();
+    assert!(net::check_bind(addr, i.index).is_ok(), "{}", i.name);
+    assert!(net::check_bind(addr, u32::MAX).is_err());
+}

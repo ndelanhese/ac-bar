@@ -1,9 +1,11 @@
 pub mod config;
 pub mod demo;
+pub mod diagnose;
 pub mod drivers;
 pub mod i18n;
 pub mod ipc;
 pub mod model;
+pub mod net;
 pub mod popover;
 pub mod secrets;
 pub mod service;

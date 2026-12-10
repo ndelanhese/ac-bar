@@ -343,3 +343,14 @@ async fn concurrent_expired_token_refreshes_once() {
     b.unwrap();
     assert_eq!(count(&server, "/v1.0/token").await, 2); // initial + exactly one refresh
 }
+
+#[tokio::test]
+async fn unreachable_cloud_carries_a_hint_token() {
+    // [RF 6] Transport failures carry a stable token (here: nobody listening on the port).
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _) = driver(&format!("http://127.0.0.1:{port}"), &dir);
+    let e = d.send(Command::SetPower(true)).await.unwrap_err();
+    assert_eq!(e.code, ErrorCode::Unreachable);
+    assert_eq!(e.detail.as_deref(), Some("connection_refused"));
+}

@@ -303,6 +303,9 @@ p, h1 { margin: 0; }
 .notice-icon { width: 14px; height: 14px; margin-top: 2px; color: var(--text-2); }
 .card.has-error .notice-icon, .card[data-variant="error"] .notice-icon { color: var(--danger); }
 .notice-text { font-size: var(--fs-small); color: var(--text-2); letter-spacing: 0.005em; text-wrap: pretty; overflow-wrap: anywhere; min-width: 0; }
+.notice-body { display: grid; gap: 2px; min-width: 0; }
+.notice-hint { font-size: var(--fs-micro); color: var(--text-2); letter-spacing: 0.01em; text-wrap: pretty; overflow-wrap: anywhere; }
+.notice-hint[hidden] { display: none; }
 .notice-action { grid-column: 2; justify-self: start; }
 
 .pill-btn {

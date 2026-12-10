@@ -43,3 +43,54 @@ Versions from `cargo search`; APIs from Context7 docs. Pin only when a task firs
   `NoDefaultStore`, `NoStorageAccess`. Confirm the exact import path (`keyring::Entry` vs `keyring::v1::Entry`) at first use.
 - **tokio + tao**: tao owns the main thread, so build a `tokio::runtime::Runtime` (multi-thread) once, keep it
   alive for the process, and `rt.spawn(..)` / `rt.handle().clone()` from UI callbacks; report results back via the proxy.
+
+## VPN resilience (Task 10, researched 2026-12-10)
+
+Sources: crate sources in `~/.cargo/registry` for the locked versions (reqwest 0.13.5, hyper-util
+0.1.22, socket2 0.6.5, if-addrs 0.16.0, tokio-rustls 0.26.6), docs.rs, Apple TN3179.
+
+- **System trust store (reqwest 0.13.5).** `default = ["default-tls", "charset", "http2",
+  "system-proxy"]`, `default-tls = ["rustls"]`, and `rustls` pulls `rustls-platform-verifier`
+  (reqwest `Cargo.toml`). With no custom roots, `async_impl/client.rs` installs
+  `rustls_platform_verifier::Verifier::new(provider)`, which on macOS asks Security.framework
+  (SecTrust), so admin- and user-installed Keychain roots (a company TLS-inspection CA) are trusted.
+  No `rustls-native-certs` / `native-tls` switch needed. We list the features explicitly in
+  `Cargo.toml` (`default-features = false` + `json, rustls, system-proxy, charset, http2`) so they
+  cannot silently disappear.
+- **System proxy.** Feature `system-proxy` = `hyper-util/client-proxy-system`. reqwest adds
+  `Matcher::system()` unless `.proxy(..)`/`.no_proxy()` is called. hyper-util `proxy/matcher.rs`
+  `from_system()` reads env vars (`HTTP(S)_PROXY`, `ALL_PROXY`, `NO_PROXY`) and then, on macOS,
+  `proxy/mac.rs` reads `SCDynamicStore` proxies: only `HTTPEnable/HTTPProxy/HTTPPort` and
+  `HTTPSEnable/HTTPSProxy/HTTPSPort`. **Not supported:** PAC (`ProxyAutoConfigURLString`), WPAD,
+  `ExceptionsList`. `ac-bar diagnose` reports when PAC is on.
+- **Error shapes (verified with a probe against reqwest 0.13.5).** Refused: `reqwest::Error` >
+  `hyper_util::client::legacy::Error` ("client error (Connect)") > "tcp connect error" >
+  `io::Error` (os error 61). DNS: `is_dns()` true. TLS: tokio-rustls `common/mod.rs` wraps the
+  failure as `io::Error::new(InvalidData, rustls::Error)`; `io::Error::source()` does NOT expose a
+  wrapped custom error, so the walker also opens `io::Error::get_ref()`. Proxy CONNECT failures are
+  hyper-util `TunnelError` (not exported; Display prefix `"tunnel error: "`). `rustls` 0.23 is a
+  direct dependency (`default-features = false`, same version) only to downcast
+  `rustls::Error::InvalidCertificate(_)`.
+- **Interface binding (socket2 0.6.5).** `Socket::bind_device_by_index_v4(Option<NonZeroU32>)` is
+  gated on feature `all` and `target_os = "macos"` (among others) and sets `IPPROTO_IP/IP_BOUND_IF`
+  on Apple platforms (`src/sys/unix.rs`). Tokio integration: `socket2::Socket::new(Domain::for_address,
+  Type::STREAM, Some(Protocol::TCP))`, bind, `set_nonblocking(true)`, then
+  `tokio::net::TcpSocket::from_std_stream(sock.into()).connect(addr).await` (tokio docs show this
+  exact socket2 pattern on `from_std_stream`).
+- **Interface enumeration: `if-addrs` 0.16.** Safe wrapper over `getifaddrs` exposing `name`,
+  `addr` (`Ifv4Addr { ip, netmask, prefixlen, broadcast }`), `index` (via `if_nametoindex`),
+  `is_p2p()` (IFF_POINTOPOINT) and `is_oper_up()` (IFF_RUNNING) on all POSIX targets. Chosen over
+  `nix` (bigger, needs features and manual netmask math) and raw `libc::getifaddrs` (unsafe code
+  for no gain).
+- **Local Network privacy (Apple TN3179, rev. 2026-10-06).** macOS 15+: outgoing TCP to a local
+  network address (an address on a broadcast-capable interface's network; VPN and cellular are not
+  local networks) needs the Local Network privilege. Apps should set
+  `NSLocalNetworkUsageDescription` (already emitted by `scripts/bundle.sh`, localized via
+  `InfoPlist.strings` for en and pt-BR since Task 9). Exempt: launchd daemons, root, and
+  **command-line tools run from Terminal or SSH** (so `ac-bar diagnose` from Terminal can pass
+  while the `.app` is denied). Identity is tracked by code signature + main executable UUID;
+  ad-hoc signing makes tracking unreliable across rebuilds. The first operation may be denied
+  before the user answers the alert (retry). TN3179 does not name the errno a denied BSD socket
+  gets; "No route to host" (EHOSTUNREACH) is commonly reported but unconfirmed, so it folds into
+  `no_route` and the hint mentions the permission. Reset buttons in System Settings since macOS
+  27.2.
