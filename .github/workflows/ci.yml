@@ -22,10 +22,14 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
-
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+
+      # Pinned by commit: the action has no version tags (`stable` is a moving branch).
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-10
+        with:
+          toolchain: stable
           components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
@@ -60,4 +64,10 @@ jobs:
           TARGETS="$(uname -m | sed 's/arm64/aarch64/')-apple-darwin" scripts/make-dmg.sh
           plutil -lint target/bundle/ac-bar.app/Contents/Info.plist
           codesign --verify --strict --deep target/bundle/ac-bar.app
-          AC_BAR_EXIT_AFTER_MS=3000 target/bundle/ac-bar.app/Contents/MacOS/ac-bar --demo
+          # Hard gate without a GUI session: the bundled binary starts and runs.
+          target/bundle/ac-bar.app/Contents/MacOS/ac-bar diagnose >/dev/null
+
+      # The GUI launch needs a window server session, which a runner may not have.
+      - name: Demo launch smoke (GUI, best effort)
+        continue-on-error: true
+        run: AC_BAR_EXIT_AFTER_MS=3000 target/bundle/ac-bar.app/Contents/MacOS/ac-bar --demo

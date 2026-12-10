@@ -31,12 +31,12 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       # Pinned by commit (the action has no version tags; `stable` is a moving branch).
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable, 2026-12-10
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, 2026-12-10
         with:
           toolchain: stable
           targets: aarch64-apple-darwin,x86_64-apple-darwin
@@ -63,12 +63,22 @@ jobs:
           dmg=$(ls target/dmg/*.dmg)
           (cd target/dmg && shasum -a 256 -c ./*.sha256)
           mnt=$(mktemp -d)
+          trap 'hdiutil detach "$mnt" >/dev/null 2>&1 || true' EXIT
           hdiutil attach -readonly -nobrowse -mountpoint "$mnt" "$dmg" >/dev/null
           lipo -info "$mnt/ac-bar.app/Contents/MacOS/ac-bar" | grep -q 'x86_64 arm64\|arm64 x86_64'
           codesign --verify --strict --deep --verbose=2 "$mnt/ac-bar.app"
           codesign -dv "$mnt/ac-bar.app" 2>&1 | grep -E '^(Identifier|Format|Signature)='
+          # Hard gate without a GUI session: the shipped binary starts and runs.
+          "$mnt/ac-bar.app/Contents/MacOS/ac-bar" diagnose >/dev/null
+
+      # The GUI launch needs a window server session, which a runner may not have.
+      - name: Demo launch from the DMG (GUI, best effort)
+        continue-on-error: true
+        run: |
+          mnt=$(mktemp -d)
+          trap 'hdiutil detach "$mnt" >/dev/null 2>&1 || true' EXIT
+          hdiutil attach -readonly -nobrowse -mountpoint "$mnt" target/dmg/*.dmg >/dev/null
           AC_BAR_EXIT_AFTER_MS=3000 "$mnt/ac-bar.app/Contents/MacOS/ac-bar" --demo
-          hdiutil detach "$mnt" >/dev/null
 
       - uses: actions/upload-artifact@v7
         with:
@@ -89,7 +99,7 @@ jobs:
       id-token: write # Sigstore certificate for the attestation
       attestations: write # store the attestation
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: CHANGELOG.md
@@ -99,6 +109,9 @@ jobs:
         with:
           name: ac-bar-dmg
           path: dist
+
+      - name: Verify checksum
+        run: cd dist && sha256sum -c ./*.sha256
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v4
@@ -119,6 +132,6 @@ jobs:
           notes=(--generate-notes)
           if grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then notes=(--notes-file "$RUNNER_TEMP/notes.md"); fi
           pre=()
-          case "$version" in 0.*) pre=(--prerelease) ;; esac
+          case "$version" in 0.* | *-*) pre=(--prerelease) ;; esac
           gh release create "$GITHUB_REF_NAME" dist/*.dmg dist/*.dmg.sha256 \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "ac-bar $version" "${notes[@]}" "${pre[@]}"
