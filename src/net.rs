@@ -268,7 +268,9 @@ pub fn classify_http_error(e: &reqwest::Error) -> Option<Token> {
     classify_error_chain(e, connect)
 }
 
-/// Issuer common name of a DER certificate (diagnostics only). Minimal DER walk:
+/// Issuer common name of a DER certificate (diagnostics only), printable: control characters
+/// (terminal escape sequences from a hostile middlebox) are dropped and it is capped at 80 chars.
+/// Minimal DER walk:
 /// Certificate > tbsCertificate > [version] serial signature issuer.
 pub fn issuer_common_name(der: &[u8]) -> Option<String> {
     // Returns (tag, content, rest).
@@ -301,7 +303,8 @@ pub fn issuer_common_name(der: &[u8]) -> Option<String> {
         let (_, oid, value) = tlv(atv)?;
         if oid == [0x55, 0x04, 0x03] {
             let (_, v, _) = tlv(value)?;
-            return String::from_utf8(v.to_vec()).ok();
+            let cn = String::from_utf8(v.to_vec()).ok()?;
+            return Some(cn.chars().filter(|c| !c.is_control()).take(80).collect());
         }
         rdns = rest;
     }

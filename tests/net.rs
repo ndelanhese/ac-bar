@@ -367,3 +367,24 @@ fn bind_to_a_real_physical_interface_reads_back() {
     assert!(net::check_bind(addr, i.index).is_ok(), "{}", i.name);
     assert!(net::check_bind(addr, u32::MAX).is_err());
 }
+
+#[test]
+fn issuer_common_name_strips_control_chars_and_caps_length() {
+    // A hostile middlebox certificate must not drive the terminal (ESC sequences) in diagnose.
+    fn tlv(tag: u8, body: &[u8]) -> Vec<u8> {
+        assert!(body.len() < 128);
+        [&[tag, body.len() as u8][..], body].concat()
+    }
+    let cert = |cn: &[u8]| {
+        let atv = tlv(0x30, &[tlv(0x06, &[0x55, 0x04, 0x03]), tlv(0x0C, cn)].concat());
+        let issuer = tlv(0x30, &tlv(0x31, &atv));
+        let tbs = tlv(0x30, &[tlv(0x02, &[1]), tlv(0x30, &[]), issuer].concat());
+        tlv(0x30, &tbs)
+    };
+    assert_eq!(net::issuer_common_name(&cert(b"Corp CA")).as_deref(), Some("Corp CA"));
+    let evil = net::issuer_common_name(&cert(b"Evil\x1b[2J\x1b]0;x\x07CA\r\n")).unwrap();
+    assert!(!evil.chars().any(char::is_control), "{evil:?}");
+    assert_eq!(evil, "Evil[2J]0;xCA");
+    let long = net::issuer_common_name(&cert(&[b'A'; 100])).unwrap();
+    assert_eq!(long.chars().count(), 80);
+}
