@@ -394,3 +394,105 @@ fn issuer_common_name_strips_control_chars_and_caps_length() {
     let long = net::issuer_common_name(&cert(&[b'A'; 100])).unwrap();
     assert_eq!(long.chars().count(), 80);
 }
+
+// ---------- Local network probe (onboarding) ----------
+
+use net::{ProbeOutcome, ProbePlan};
+use std::net::SocketAddr;
+
+#[test]
+fn probe_plan_uses_the_configured_midea_unit_first() {
+    let list = vec![
+        iface("utun3", 30, "10.0.0.2", 32),
+        iface("en0", 7, "192.168.1.10", 24),
+    ];
+    assert_eq!(
+        net::probe_plan(Some(host("192.168.1.50")), &list, 0),
+        Some(ProbePlan::Tcp {
+            addr: "192.168.1.50:6444".parse().unwrap(),
+            iface: Some(7),
+        })
+    );
+}
+
+#[test]
+fn probe_plan_without_midea_connects_udp_inside_each_local_subnet() {
+    let list = vec![
+        iface("lo0", 1, "127.0.0.1", 8),
+        iface("utun3", 30, "10.8.0.2", 24),
+        iface("en0", 7, "192.168.1.10", 24),
+        iface("en7", 9, "10.20.0.5", 16),
+        // Self-assigned (no DHCP) and host routes are skipped.
+        iface("en8", 11, "169.254.3.4", 16),
+        iface("en9", 12, "192.168.9.9", 32),
+    ];
+    let Some(ProbePlan::Udp(addrs)) = net::probe_plan(None, &list, 41) else {
+        panic!("expected a UDP plan");
+    };
+    let want: Vec<SocketAddr> = vec![
+        "192.168.1.42:9".parse().unwrap(),
+        "10.20.0.42:9".parse().unwrap(),
+    ];
+    assert_eq!(addrs, want);
+    // Never our own address; always a host address (not network, not broadcast).
+    let Some(ProbePlan::Udp(a)) = net::probe_plan(None, &list, 9) else {
+        panic!()
+    };
+    assert_eq!(a[0], "192.168.1.11:9".parse::<SocketAddr>().unwrap());
+    for salt in [0, 253, 254, 255, u32::MAX] {
+        let Some(ProbePlan::Udp(a)) = net::probe_plan(None, &list, salt) else {
+            panic!()
+        };
+        let last = match a[0].ip() {
+            IpAddr::V4(v) => v.octets()[3],
+            _ => unreachable!(),
+        };
+        assert!(
+            (1..=254).contains(&last) && last != 10,
+            "salt {salt}: {last}"
+        );
+    }
+    // No local network at all (VPN only): nothing to probe.
+    assert_eq!(net::probe_plan(None, &list[..2], 0), None);
+}
+
+#[tokio::test]
+async fn probe_reports_reachable_on_connect_or_refusal_and_asked_for_udp() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let open = listener.local_addr().unwrap();
+    let plan = ProbePlan::Tcp {
+        addr: open,
+        iface: None,
+    };
+    assert_eq!(
+        net::local_network_probe(plan).await,
+        Ok(ProbeOutcome::Reachable)
+    );
+    drop(listener);
+    // Refused: the packets got there, so local network access works.
+    let plan = ProbePlan::Tcp {
+        addr: open,
+        iface: None,
+    };
+    assert_eq!(
+        net::local_network_probe(plan).await,
+        Ok(ProbeOutcome::Reachable)
+    );
+    let plan = ProbePlan::Udp(vec!["127.0.0.1:9".parse().unwrap()]);
+    assert_eq!(
+        net::local_network_probe(plan).await,
+        Ok(ProbeOutcome::Asked)
+    );
+    assert_eq!(serde_json::to_value(ProbeOutcome::Asked).unwrap(), "asked");
+}
+
+#[test]
+fn probe_failure_is_a_typed_unreachable_error() {
+    let e = net::probe_error(&io::Error::from_raw_os_error(65));
+    assert_eq!(e.code, ac_bar::model::ErrorCode::Unreachable);
+    assert_eq!(e.detail.as_deref(), Some("no_route"));
+    let e = net::probe_error(&io::Error::from(io::ErrorKind::TimedOut));
+    assert_eq!(e.detail.as_deref(), Some("connect_timeout"));
+    let e = net::probe_error(&io::Error::other("x"));
+    assert_eq!(e.detail, None);
+}

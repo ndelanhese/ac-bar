@@ -310,3 +310,106 @@ pub fn issuer_common_name(der: &[u8]) -> Option<String> {
     }
     None
 }
+
+// ---------- Local network probe (onboarding) ----------
+//
+// macOS 15+ shows the Local Network alert the first time the app does a local network operation
+// (Apple TN3179). There is no API to ask for it or to read the grant, so the probe performs one
+// harmless operation: a TCP connect to the configured Midea unit (which also proves the path),
+// else a connected UDP socket to an address inside each local subnet. TN3179 recommends the
+// latter: connecting a UDP socket triggers the alert without sending any traffic. The first
+// operation may be denied before the user answers, so the TCP path retries once.
+
+/// Port 9 (discard): nothing is sent, and if something were, it would be dropped.
+const DISCARD_PORT: u16 = 9;
+const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+const PROBE_RETRY_AFTER: Duration = Duration::from_millis(1500);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProbePlan {
+    /// The Midea unit, bound to the interface that owns its subnet.
+    Tcp {
+        addr: SocketAddr,
+        iface: Option<u32>,
+    },
+    /// One address per local IPv4 subnet (UDP connect, no traffic).
+    Udp(Vec<SocketAddr>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProbeOutcome {
+    /// A TCP connection to the unit got through (connected or refused by it).
+    Reachable,
+    /// The operation that shows the alert ran; whether the user allowed it is unknowable.
+    Asked,
+}
+
+/// What to probe. `salt` picks the host inside each subnet (any value is valid).
+pub fn probe_plan(midea: Option<IpAddr>, ifaces: &[Iface], salt: u32) -> Option<ProbePlan> {
+    if let Some(host) = midea {
+        return Some(ProbePlan::Tcp {
+            addr: SocketAddr::new(host, crate::drivers::midea::PORT),
+            iface: interface_for(host, ifaces).map(|i| i.index),
+        });
+    }
+    let addrs: Vec<SocketAddr> = ifaces
+        .iter()
+        .filter(|i| i.up && !is_tunnel_or_virtual(i) && (8..=30).contains(&i.prefix_len))
+        .filter_map(|i| match i.addr {
+            IpAddr::V4(a) if !a.is_link_local() => {
+                let host_bits = 32 - u32::from(i.prefix_len);
+                let hosts = (1u32 << host_bits) - 2;
+                let mask = u32::MAX << host_bits;
+                let own = u32::from(a) & !mask;
+                let mut n = 1 + salt % hosts;
+                if n == own {
+                    n = n % hosts + 1;
+                }
+                let ip = std::net::Ipv4Addr::from((u32::from(a) & mask) | n);
+                Some(SocketAddr::new(IpAddr::V4(ip), DISCARD_PORT))
+            }
+            _ => None,
+        })
+        .collect();
+    (!addrs.is_empty()).then_some(ProbePlan::Udp(addrs))
+}
+
+/// Typed error for a failed probe connect; the UI shows the LAN hint for the token.
+pub fn probe_error(e: &io::Error) -> crate::model::ErrorInfo {
+    crate::model::ErrorInfo {
+        code: crate::model::ErrorCode::Unreachable,
+        detail: classify_io_error(e).map(Into::into),
+    }
+}
+
+pub async fn local_network_probe(plan: ProbePlan) -> Result<ProbeOutcome, crate::model::ErrorInfo> {
+    match plan {
+        ProbePlan::Udp(addrs) => {
+            for addr in addrs {
+                // Errors ignored on purpose: the connect itself is what shows the alert.
+                if let Ok(sock) = std::net::UdpSocket::bind(("0.0.0.0", 0)) {
+                    let _ = sock.connect(addr);
+                }
+            }
+            Ok(ProbeOutcome::Asked)
+        }
+        ProbePlan::Tcp { addr, iface } => {
+            let attempt = || async move {
+                match tokio::time::timeout(PROBE_TIMEOUT, connect_tcp(addr, iface)).await {
+                    Ok(Ok(_)) => Ok(()),
+                    Ok(Err(e)) if e.kind() == io::ErrorKind::ConnectionRefused => Ok(()),
+                    Ok(Err(e)) => Err(e),
+                    Err(_) => Err(io::ErrorKind::TimedOut.into()),
+                }
+            };
+            let mut res = attempt().await;
+            if matches!(&res, Err(e) if classify_io_error(e) == Some(NO_ROUTE)) {
+                tokio::time::sleep(PROBE_RETRY_AFTER).await;
+                res = attempt().await;
+            }
+            res.map(|()| ProbeOutcome::Reachable)
+                .map_err(|e| probe_error(&e))
+        }
+    }
+}
