@@ -14,6 +14,9 @@
 //! `Arc` replacement: work already running on the old service finishes on it, and snapshots
 //! taken from an older service are dropped (generation check).
 //!
+//! First run: when `prefs.json` says the welcome was never finished, the popover opens by itself
+//! (no Dock icon) and the UI shows the welcome screens (`onboarding_get`).
+//!
 //! Subcommand: `ac-bar diagnose` prints a network report (VPN troubleshooting) and exits; no GUI.
 //! Flags: `--demo` (fake in-memory ACs; never touches the Keychain or config.toml). Env: `AC_BAR_EXIT_AFTER_MS=<n>` exits after n ms,
 //! `AC_BAR_SHOW_ON_START=1` opens the popover at launch, `AC_BAR_DEBUG=1` logs IPC/focus

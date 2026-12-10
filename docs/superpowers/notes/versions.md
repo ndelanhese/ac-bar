@@ -104,3 +104,48 @@ Sources: crate sources in `~/.cargo/registry` for the locked versions (reqwest 0
 - **wry 0.58.2 (crate source, `src/lib.rs`).** `WebViewBuilder::with_on_page_load_handler(Fn(PageLoadEvent,
   String))` with `PageLoadEvent::{Started, Finished}`; `WebViewBuilderExtDarwin::with_on_web_content_process_terminate_handler(Fn())`
   (macOS/iOS trait, must be imported); `WebView::reload() -> wry::Result<()>`.
+
+## DMG release, start at login, onboarding (researched 2026-12-10)
+
+- **`objc2-service-management` 0.3.2** (crates.io; same objc2 0.6 / objc2-foundation 0.3.2 family
+  as tao/wry, so no second objc2 in the tree). Chosen over `smappservice-rs` 0.1.3 (small
+  third-party wrapper) and a hand-written `msg_send!` (more `unsafe` for no gain). Generated
+  source (`~/.cargo/registry/.../objc2-service-management-0.3.2/src/generated/SMAppService.rs`):
+  `SMAppService::mainAppService()`, `registerAndReturnError()` / `unregisterAndReturnError()`
+  (`Result<(), Retained<NSError>>`, feature `objc2-foundation`), `status() -> SMAppServiceStatus`
+  (`NotRegistered=0, Enabled=1, RequiresApproval=2, NotFound=3`, feature `objc2`),
+  `openSystemSettingsLoginItems()`. Default features off; we enable `std, objc2,
+  objc2-foundation, SMAppService, SMErrors`. Error codes from `SMErrors.rs` (`kSMError*`:
+  2 internal, 3 invalid signature, 4 authorization, 6 job not found, 8 plist not found,
+  11 launch denied by user, 12 already registered). Status semantics from Apple's
+  ServiceManagement docs via Context7 (`/websites/developer_apple_servicemanagement`):
+  `requiresApproval` is also returned when the user revokes consent in System Settings, so the
+  state is re-read on every Settings open. Calls go to `backgroundtaskmanagementd` over XPC:
+  run them on a blocking thread.
+- **Triggering the Local Network alert (Apple TN3179, rev. 2026-10-06, fetched as
+  `.../tn3179-understanding-local-network-privacy.md`).** "Making an outgoing TCP connection"
+  and "Connecting a UDP socket" to a local network address both require local network access;
+  the checks are deep in the stack and apply to BSD sockets. "There's no API to explicitly bring
+  up the local network alert (FB8711182) ... One approach that works well is to connect a UDP
+  socket to a local network address. This triggers the local network alert without generating
+  any network traffic" (their sample: link-local IPv6 of broadcast-capable interfaces, port 9,
+  random host part). "There's no general API that returns whether the current process has local
+  network access." The system "may deny the operation immediately, before the user has
+  responded to the alert" (add retry logic). macOS fails to show the alert for very short-lived
+  processes (FB16131937). Our probe: with a Midea host configured, TCP connect to host:6444
+  (2 s timeout, one retry after 1.5 s on `no_route`; connected or refused = reachable); else a
+  connected UDP socket to a random host address (port 9) in each up, non-tunnel IPv4 subnet
+  (/8../30, not 169.254/16), reported as `asked` because the answer is unknowable.
+- **Gatekeeper.** Apple Mac User Guide "Open a Mac app from an unknown developer" (mh40616):
+  System Settings > Privacy & Security > Security > Open Anyway, confirm, login password;
+  "available for about an hour after you try to open the app". The page does not state which
+  macOS versions it covers. Apple developer news "Updates to runtime protection in macOS
+  Sequoia" (https://developer.apple.com/news/?id=saqachfa): Control-click > Open no longer
+  bypasses Gatekeeper on macOS 15+. This Mac runs macOS 27.2.1, newer than those pages.
+- **Release actions** (latest tags via `gh api repos/<r>/releases/latest`, 2026-12-10):
+  `actions/checkout` v7.0.1, `actions/upload-artifact` v7.0.2, `actions/download-artifact`
+  v8.0.2, `actions/attest-build-provenance` v4.2.2 (v4 is a wrapper over `actions/attest`;
+  needs `id-token: write` and `attestations: write`; `actions/attest` also lists
+  `artifact-metadata: write` for an artifact storage record, not requested here).
+- **hdiutil** on macOS 27 prints a deprecation warning for `create`/`attach`/`detach` (use
+  `diskutil image ...`); still functional. GitHub `macos-latest` images are older.
