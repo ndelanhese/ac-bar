@@ -7,6 +7,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-11
+
 ### Fixed
 
 - Get token and key with no account: when a region's public account is locked (too many
