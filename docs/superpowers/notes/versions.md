@@ -27,7 +27,9 @@ Versions from `cargo search`; APIs from Context7 docs. Pin only when a task firs
   (`NetHomePlusCloud.CLOUD_CREDENTIALS`, published in the library). Form POSTs; `sign` field =
   sha256(path + sorted `k=v&...` (raw values) + app key); password = sha256(loginId +
   sha256hex(pw) + app key); reply `{errorCode, msg, result}`; session id in later bodies. No
-  automatic region fallback in the oracle, so none in ac-bar. Deviations: no retries (oracle:
+  automatic region fallback in the oracle; ac-bar adds one bounded pass over the other regions
+  (see `fetch_keys`) after the shared US account was found locked for hours (2026-12-11), and
+  defaults to DE (oracle: US). Deviations: no retries (oracle:
   3 x 10 s on timeouts); an unlisted udpid moves on to the other byte order (oracle aborts).
 - Own account (optional): `SmartHomeCloud` (global server `https://mp-prod.appsmb.com`, app id
   1010) with the user's email and password. msmart-ng's `--account` goes to NetHome Plus instead;
