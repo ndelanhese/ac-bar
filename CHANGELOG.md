@@ -7,6 +7,20 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-11
+
+### Fixed
+
+- Get token and key with no account: when a region's public account is locked (too many
+  sign-ins), refused or its cloud is down, ac-bar now tries each other region once, in one pass
+  within the same 13 s. A wrong password, an unknown unit or a network error never moves on. The
+  own account never changes region. The failure log line lists the regions tried.
+
+### Changed
+
+- The default region for Get token and key is now Germany (msmart-ng's US public account was
+  locked for hours). United States and South Korea stay under **More options**.
+
 ## [0.3.0] - 2026-12-10
 
 ### Added

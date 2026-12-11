@@ -137,8 +137,14 @@ a workflow lint on `macos-latest`.
   15 s); names lose control and bidi characters. One listing at a time (`App::listing_hubs`).
 - **Midea cloud ("Get token and key").** Default path = what `msmart-ng discover` does with no
   account: NetHome Plus cloud, msmart-ng's **public default account** for the chosen region
-  (US default, DE, KR; no automatic region hopping). Those defaults (base URL, app id/key,
-  accounts, default region) are the public msmart-ng library constants and live **only** in the
+  (DE default: ac-bar's choice, msmart-ng defaults to US; US and KR selectable). Region
+  fallback is **one bounded pass** (`fetch_keys`, `hop_order`): the chosen region, then the
+  others of `HOP_ORDER` (US, DE, KR ring), each at most once, only on `rate_limited`,
+  `default_refused` or `unavailable` (never on wrong password, unknown account,
+  `device_not_found`, keys or network errors), no new region with less than `HOP_MIN_BUDGET`
+  left, last error returned, the failure log line lists the regions tried; the own account
+  never hops. Those defaults (base URL, app id/key, accounts, default region, hop order) are the
+  public msmart-ng library constants (plus ac-bar's region choices) and live **only** in the
   one commented constant block at the top of `src/midea_cloud.rs`, checked against the oracle
   fixture; never copy them elsewhere (UI, mock, docs examples, logs). A refused default account
   is `midea_cloud_default_refused`, never "wrong password". Optional own account = the user's

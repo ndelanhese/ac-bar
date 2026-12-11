@@ -2,8 +2,9 @@
 //! a terminal. Two ways in, both ports of msmart-ng 2026.11.1 (`msmart/cloud.py`, `discover.py`):
 //!
 //! - **Default (no account):** what `msmart-ng discover` does with no `--account`: the NetHome
-//!   Plus cloud, signed in with msmart-ng's public default account for a region (US unless the
-//!   user picks DE or KR; see [`DEFAULT_ACCOUNTS`]). Form POSTs to `<base><endpoint>`, a `sign`
+//!   Plus cloud, signed in with msmart-ng's public default account for a region (DE, ac-bar's
+//!   default, unless the user picks US or KR; see [`DEFAULT_ACCOUNTS`] and [`fetch_keys`] for the
+//!   fallback to the other regions). Form POSTs to `<base><endpoint>`, a `sign`
 //!   field (sha256 of path + sorted fields + app key), replies `{errorCode, msg, result}`.
 //! - **Own account (optional):** the user's Midea SmartHome (MSmartHome) email and password on
 //!   the SmartHome global server (`SmartHomeCloud`): JSON POSTs to
@@ -39,18 +40,22 @@ use zeroize::Zeroizing;
 // ---------- msmart-ng public defaults (the "no account" path) ----------
 //
 // Copied verbatim from msmart-ng 2026.11.1: `NetHomePlusCloud.BASE_URL`, `.APP_ID`,
-// `._Security.APP_KEY`, `.CLOUD_CREDENTIALS` (msmart/cloud.py) and `DEFAULT_CLOUD_REGION`
-// (msmart/const.py). The accounts are public throwaway accounts the msmart-ng authors publish
-// in the library for exactly this use (`msmart-ng discover` with no `--account` signs in with
-// them); they are nobody's private account and hold no user data. Checked against the oracle by
-// `tests/midea_cloud.rs` (fixture from `tools/gen_midea_cloud_vectors.py`). Keep them only here.
+// `._Security.APP_KEY` and `.CLOUD_CREDENTIALS` (msmart/cloud.py). `DEFAULT_REGION` and
+// `HOP_ORDER` are ac-bar's own choices, not msmart-ng's (see their docs). The accounts are
+// public throwaway accounts the msmart-ng authors publish in the library for exactly this use
+// (`msmart-ng discover` with no `--account` signs in with them); they are nobody's private
+// account and hold no user data. Checked against the oracle by `tests/midea_cloud.rs` (fixture
+// from `tools/gen_midea_cloud_vectors.py`). Keep them only here.
 
 /// NetHome Plus server (msmart-ng `NetHomePlusCloud.BASE_URL`).
 pub const NETHOME_BASE_URL: &str = "https://mapp.appsmb.com";
 pub const NETHOME_APP_ID: &str = "1017";
 pub const NETHOME_APP_KEY: &str = "3742e9e5842d4ad59c2db887e12449f9";
-/// msmart-ng `DEFAULT_CLOUD_REGION`.
-pub const DEFAULT_REGION: &str = "US";
+/// ac-bar's own default, NOT msmart-ng's (`DEFAULT_CLOUD_REGION` is "US"): on 2026-12-11 the
+/// shared US account answered 7610 (too many failed logins) for hours, while DE and KR signed in.
+pub const DEFAULT_REGION: &str = "DE";
+/// ac-bar's ring for the region fallback (one pass, starting at the chosen region).
+pub const HOP_ORDER: [&str; 3] = ["US", "DE", "KR"];
 /// msmart-ng `NetHomePlusCloud.CLOUD_CREDENTIALS`: region, account, password.
 pub const DEFAULT_ACCOUNTS: &[(&str, &str, &str)] = &[
     ("DE", "nethome+de@mailinator.com", "password1"),
@@ -328,8 +333,8 @@ pub fn region(r: &str) -> Option<&'static str> {
 // ---------- IPC request ----------
 
 /// `midea_cloud_fetch`: sent once by setup's "Get token and key". With no account and password
-/// it uses msmart-ng's public default account for `region` (default US); with both, the
-/// user's own SmartHome account. The reply never carries keys.
+/// it uses msmart-ng's public default account for `region` (default DE, our choice); with
+/// both, the user's own SmartHome account. The reply never carries keys.
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FetchRequest {
@@ -528,7 +533,8 @@ impl Cloud {
         let contents = Zeroizing::new(body.to_string());
         let random = random_hex(16);
         let signature = sign(&contents, &random);
-        // `format!`, not a URL builder: the alias keeps its slashes unescaped, as msmart-ng sends it.
+        // `format!`, not a URL builder: the alias keeps its slashes unescaped, as msmart-ng
+        // sends it.
         let url = format!("{}/mas/v5/app/proxy?alias={endpoint}", self.base_url);
         let buf = self
             .post(|http| {
@@ -737,16 +743,51 @@ impl Cloud {
 pub struct FetchError {
     pub lan: bool,
     pub err: ErrorInfo,
+    /// Default path: the regions tried, in order (for the log line; never secrets).
+    pub regions: Vec<&'static str>,
 }
 
 fn cloud_err(err: ErrorInfo) -> FetchError {
-    FetchError { lan: false, err }
+    FetchError {
+        lan: false,
+        err,
+        regions: vec![],
+    }
+}
+
+/// No new region is started with less than this left of the fetch budget (a sign-in, a
+/// getToken and a handshake rarely fit in less).
+pub const HOP_MIN_BUDGET: Duration = Duration::from_secs(3);
+
+/// [`HOP_ORDER`] rotated to start at `first`: each region once.
+pub fn hop_order(first: &str) -> Vec<&'static str> {
+    let i = HOP_ORDER.iter().position(|r| *r == first).unwrap_or(0);
+    HOP_ORDER[i..]
+        .iter()
+        .chain(&HOP_ORDER[..i])
+        .copied()
+        .collect()
+}
+
+/// Errors that belong to the shared account of one region (locked, refused, its cloud busy):
+/// another region's account may work. Everything else (the unit, the network, the keys) would
+/// fail the same way anywhere, so it never hops. (Handshake errors carry driver tokens, never
+/// these.)
+fn hops(e: &FetchError) -> bool {
+    matches!(
+        e.err.detail.as_deref(),
+        Some(RATE_LIMITED | DEFAULT_REFUSED | UNAVAILABLE)
+    )
 }
 
 /// Signs in, fetches the pair and confirms it with `verify` (a handshake with the unit). An
 /// `Auth` answer from `verify` means "wrong pair": the other byte order is tried (msmart-ng
 /// order: little, then big). Any other `verify` failure stops (the unit is not reachable).
-/// Everything runs once, bounded by `limit`.
+///
+/// Default path: if the region's shared account is rate-limited, refused or its cloud
+/// unavailable, the next region of [`hop_order`] is tried: one pass, each region at most once,
+/// first success wins, else the last error. No new region starts with less than
+/// [`HOP_MIN_BUDGET`] left. The own account never hops. Everything is bounded by `limit`.
 pub async fn fetch_keys(
     cloud: &Cloud,
     login: Login<'_>,
@@ -754,45 +795,84 @@ pub async fn fetch_keys(
     verify: impl AsyncFn(&Keys) -> Result<(), ErrorInfo>,
     limit: Duration,
 ) -> Result<Keys, FetchError> {
-    let work = async {
-        let udps = [udpid(device_id, false), udpid(device_id, true)];
-        let [Some(little), Some(big)] = udps else {
-            return Err(cloud_err(err(ErrorCode::Invalid, "device_id_invalid")));
-        };
-        let session = cloud.login(login).await.map_err(cloud_err)?;
-        let mut rejected = false;
-        for udp in [little, big] {
-            let listed = match cloud.get_token(&session, &udp, device_id).await {
-                Ok(k) => k,
-                // The unit already refused a pair: that is the real reason, not the cloud's
-                // answer for the other byte order.
-                Err(_) if rejected => break,
-                Err(e) => return Err(cloud_err(e)),
-            };
-            let Some(keys) = listed else {
-                continue;
-            };
-            match verify(&keys).await {
-                Ok(()) => return Ok(keys),
-                Err(e) if e.code == ErrorCode::Auth => rejected = true,
-                Err(e) => return Err(FetchError { lan: true, err: e }),
+    let timeout = || cloud_err(err(ErrorCode::Unreachable, "timeout"));
+    let Login::Default(first) = login else {
+        return tokio::time::timeout(limit, fetch_once(cloud, login, device_id, &verify))
+            .await
+            .unwrap_or_else(|_| Err(timeout()));
+    };
+    let start = tokio::time::Instant::now();
+    let mut tried = Vec::new();
+    let mut last = None;
+    for region in hop_order(first) {
+        let left = limit.saturating_sub(start.elapsed());
+        if !tried.is_empty() && left < HOP_MIN_BUDGET {
+            break;
+        }
+        tried.push(region);
+        let once = fetch_once(cloud, Login::Default(region), device_id, &verify);
+        match tokio::time::timeout(left, once).await {
+            Ok(Ok(keys)) => return Ok(keys),
+            Ok(Err(e)) => {
+                let again = hops(&e);
+                last = Some(e);
+                if !again {
+                    break;
+                }
+            }
+            Err(_) => {
+                last = Some(timeout());
+                break;
             }
         }
-        let token = if rejected {
-            KEYS_REJECTED
-        } else {
-            DEVICE_NOT_FOUND
-        };
-        let code = if rejected {
-            ErrorCode::Auth
-        } else {
-            ErrorCode::Remote
-        };
-        Err(cloud_err(err(code, token)))
+    }
+    let mut e = last.unwrap_or_else(timeout);
+    e.regions = tried;
+    Err(e)
+}
+
+/// One sign-in and token fetch on one cloud account, unbounded (the caller bounds it).
+async fn fetch_once(
+    cloud: &Cloud,
+    login: Login<'_>,
+    device_id: u64,
+    verify: &impl AsyncFn(&Keys) -> Result<(), ErrorInfo>,
+) -> Result<Keys, FetchError> {
+    let udps = [udpid(device_id, false), udpid(device_id, true)];
+    let [Some(little), Some(big)] = udps else {
+        return Err(cloud_err(err(ErrorCode::Invalid, "device_id_invalid")));
     };
-    tokio::time::timeout(limit, work)
-        .await
-        .unwrap_or_else(|_| Err(cloud_err(err(ErrorCode::Unreachable, "timeout"))))
+    let session = cloud.login(login).await.map_err(cloud_err)?;
+    let mut rejected = false;
+    for udp in [little, big] {
+        let listed = match cloud.get_token(&session, &udp, device_id).await {
+            Ok(k) => k,
+            // The unit already refused a pair: that is the real reason, not the cloud's
+            // answer for the other byte order.
+            Err(_) if rejected => break,
+            Err(e) => return Err(cloud_err(e)),
+        };
+        let Some(keys) = listed else {
+            continue;
+        };
+        match verify(&keys).await {
+            Ok(()) => return Ok(keys),
+            Err(e) if e.code == ErrorCode::Auth => rejected = true,
+            Err(e) => {
+                return Err(FetchError {
+                    lan: true,
+                    err: e,
+                    regions: vec![],
+                })
+            }
+        }
+    }
+    let (code, token) = if rejected {
+        (ErrorCode::Auth, KEYS_REJECTED)
+    } else {
+        (ErrorCode::Remote, DEVICE_NOT_FOUND)
+    };
+    Err(cloud_err(err(code, token)))
 }
 
 /// `{id, ok: true}` / `{id, err, lan}`: the reply to `midea_cloud_fetch`. Never the keys.

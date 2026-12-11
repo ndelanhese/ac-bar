@@ -137,8 +137,8 @@ n milliseconds.
 ## First-run setup
 
 After the welcome screens (or, with no ACs configured, from the popover's **Set up** button or
-the settings button in the header) you get the setup screen. The setup screen has three sections: Midea, Tuya infrared
-remotes and Rooms. You can fill only the sections you need. Collect the values below first.
+the settings button in the header) you get the setup screen. The setup screen has three
+sections: Midea, Tuya infrared remotes and Rooms. You can fill only the sections you need. Collect the values below first.
 
 Where things are stored: the Midea token and key and the Tuya Access ID and Access Secret go
 to the macOS Keychain (service `ac-bar`). Everything else (IP address, device ID, region,
@@ -161,8 +161,9 @@ them yourself. Tip: give the AC a fixed IP address (a DHCP reservation in your r
 saved address keeps working.
 
 **Step 2: Get token and key.** Midea's V3 protocol needs a 64-byte **token** and a 32-byte
-**key** for the unit. Click **Get token and key**: ac-bar asks Midea's cloud once for them, using
-the same public method as the open-source [msmart-ng](https://github.com/mill1000/midea-msmart)
+**key** for the unit. Click **Get token and key**: ac-bar asks Midea's cloud for them (if one
+public sign-in is locked, it tries the other regions: at most three sign-ins), using the same
+public method as the open-source [msmart-ng](https://github.com/mill1000/midea-msmart)
 tool (what `msmart-ng discover` does with no account: the NetHome Plus cloud, signed in with the
 public default account msmart-ng publishes for that purpose). **No Midea account or password
 is needed**, also if you sign in to the Midea app with Google or Apple. ac-bar sends Midea only
@@ -182,10 +183,12 @@ How does this work? (the same steps are in the app)
 
 **More options** (under the button), when the one-click way does not work or you prefer it:
 
-- **Region:** picks which of msmart-ng's public default accounts is used: United States
-  (default), Germany or South Korea (msmart-ng's `--region US|DE|KR`). ac-bar does not try other
-  regions on its own (msmart-ng does not either). If Midea finds no keys for your unit, try
-  another one.
+- **Region:** picks which of msmart-ng's public default accounts is tried first: Germany
+  (default), United States or South Korea (msmart-ng's `--region DE|US|KR`; msmart-ng itself
+  defaults to US, whose shared account Midea often locks after too many sign-ins). If that
+  account is locked, refused or its cloud is down, ac-bar tries each other region once, in one
+  pass, within the same 13 s; a wrong password or a network error never moves on. If Midea finds
+  no keys for your unit, try another region.
 - **Use my own Midea account (optional):** your Midea SmartHome (MSmartHome) email and password,
   signed in on Midea's SmartHome cloud. The password is sent only to Midea (over HTTPS, hashed
   as the Midea app does), is never saved or logged, and ac-bar drops it right after use (copies the OS, the web view or
@@ -375,12 +378,12 @@ each **Save** or **Load remotes** may ask once per Keychain item it needs.)
 | Midea shows "No response" | The phone app holds the only connection; wrong IP; the unit is off the network | Close the Midea app, check the IP (DHCP reservation), run `msmart-ng query <ip> --auto`. |
 | Midea shows "No response" only from the `.app` | macOS Local Network privacy | *System Settings > Privacy & Security > Local Network*: enable ac-bar. |
 | Midea "credentials were rejected" | The token and key belong to another unit (a truncated or mistyped one is refused when you click **Save**), so the handshake fails | Pick the unit again with **Find my air conditioner**, click **Get token and key** and save. Fallback: re-run `msmart-ng discover <ip>` and paste the token (128 chars) and key (64 chars). |
-| Get token and key: "refused the public sign-in" | Midea locked or changed msmart-ng's public default account for that region | Pick another region under **More options**, or use your own account there, or the msmart-ng fallback. |
+| Get token and key: "refused the public sign-in" | Midea locked or changed msmart-ng's public default account in every region ac-bar tried | Use your own account under **More options**, or the msmart-ng fallback. |
 | Get token and key: "had no keys for this air conditioner" | The cloud of that region does not know the unit, or the device ID is another unit's | Try another region under **More options**; run **Find my air conditioner** again. |
 | Get token and key (own account): "the password is wrong" | Not the Midea SmartHome password, or the account signs in with Apple/Google and has no password | Leave both account fields blank (no account is needed), or use the app's password. |
 | Get token and key (own account): "Midea doesn't know this email" | Typo, or an account of another Midea app or server | Check the email, or leave both fields blank. |
 | Get token and key (own account): "isn't in this Midea account" | The AC was added with another account, or only shared with you | Leave the account fields blank, or sign in with the account that added it. |
-| Get token and key: "paused sign-ins" | Too many tries; Midea pauses sign-ins for a while | Wait a few minutes and try again. After a wrong password or a pause, the button waits 30 s before your own account can be tried again. |
+| Get token and key: "paused sign-ins" | Too many tries; Midea pauses sign-ins for a while (with no account, ac-bar already tried the other regions) | Wait a few minutes and try again, or use msmart-ng in a terminal or your own account under **More options**. After a wrong password or a pause, the button waits 30 s before your own account can be tried again. |
 | Get token and key (own account): "only takes passwords made of letters, numbers and symbols found on a US keyboard" | The password has accents or other non-ASCII characters; Midea's sign-in (as msmart-ng implements it) only takes ASCII | Leave both account fields blank (no account is needed), or change the password in the Midea app. |
 | Get token and key (own account): "password is too long" | More than 256 characters | Use the no-account way, or a shorter password. |
 | Get token and key: "isn't answering" / "unexpected answer" / "refused the request" | The Midea cloud is down or changed | Try again later, or use **Enter token and key manually** with msmart-ng. |
@@ -541,8 +544,8 @@ blaster, these checks are the most useful feedback (open an issue with the resul
    then `-- set power on`, `-- set temp 24`, `-- set mode cool`, `-- set fan low`. With the
    phone app open, `get` should return an `Unreachable` error, not hang.
 4. **Get token and key:** in setup, with the phone app closed, **Find my air conditioner**, then
-   **Get token and key** with no account. Report the message if it fails, then try the DE and KR
-   regions under **More options**. Then **Save** and check that the popover controls the unit.
+   **Get token and key** with no account. Report the message (and the `cloud_error ... regions=`
+   log line) if it fails, then try the US and KR regions under **More options**. Then **Save** and check that the popover controls the unit.
 5. **Tuya smoke (CLI):**
    `TUYA_ACCESS_ID=... TUYA_ACCESS_SECRET=... TUYA_BASE_URL=<your data center> cargo run --example tuya_smoke -- <hub_id> list`,
    then `-- <hub_id> <remote_id> power on` and `-- <hub_id> <remote_id> temp 24`; the AC
