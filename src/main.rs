@@ -837,10 +837,15 @@ impl App {
                 midea_cloud::demo_keys(&req).ok_or(FetchError {
                     lan: false,
                     err: err_info(ErrorCode::Invalid, "device_id_invalid"),
+                    regions: vec![],
                 })
             } else {
                 match req.check() {
-                    Err(err) => Err(FetchError { lan: false, err }),
+                    Err(err) => Err(FetchError {
+                        lan: false,
+                        err,
+                        regions: vec![],
+                    }),
                     Ok((host, device_id, _)) => guarded(async move {
                         // A unit already saved has a slot: hold its I/O lock for the handshake
                         // so it never overlaps a refresh or command (one connection per unit).
@@ -861,6 +866,7 @@ impl App {
                             return Err(FetchError {
                                 lan: false,
                                 err: err_info(ErrorCode::Invalid, "config_invalid"),
+                                regions: vec![],
                             });
                         };
                         midea_cloud::fetch_keys(
@@ -874,11 +880,23 @@ impl App {
                         .map(|k| (device_id, k))
                     })
                     .await
-                    .unwrap_or_else(|err| Err(FetchError { lan: false, err })),
+                    .unwrap_or_else(|err| {
+                        Err(FetchError {
+                            lan: false,
+                            err,
+                            regions: vec![],
+                        })
+                    }),
                 }
             };
             if let Err(e) = &res {
-                log(&format!("cloud_error lan={} code={}", e.lan, e.err));
+                // Region codes and the final error token only: never message text or secrets.
+                log(&format!(
+                    "cloud_error lan={} code={} regions={}",
+                    e.lan,
+                    e.err,
+                    e.regions.join(",")
+                ));
             }
             let _ = proxy.send_event(UserEvent::CloudDone(id, res));
         });

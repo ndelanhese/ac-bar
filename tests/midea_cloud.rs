@@ -560,6 +560,7 @@ async fn reply_carries_id_and_never_the_keys() {
                 code: ErrorCode::Unreachable,
                 detail: Some("no_route".into()),
             },
+            regions: vec!["DE"],
         }),
     );
     assert_eq!(
@@ -576,7 +577,10 @@ fn public_defaults_match_msmart() {
     assert_eq!(midea_cloud::NETHOME_BASE_URL, s(&n["base_url"]));
     assert_eq!(midea_cloud::NETHOME_APP_ID, s(&n["app_id"]));
     assert_eq!(midea_cloud::NETHOME_APP_KEY, s(&n["app_key"]));
-    assert_eq!(midea_cloud::DEFAULT_REGION, s(&n["default_region"]));
+    // msmart-ng defaults to US; ac-bar starts with DE (the shared US account is locked out by
+    // overuse, 2026-12-11), so ours is deliberately different.
+    assert_eq!(s(&n["default_region"]), "US");
+    assert_eq!(midea_cloud::DEFAULT_REGION, "DE");
     let want = n["default_accounts"].as_object().unwrap();
     assert_eq!(midea_cloud::DEFAULT_ACCOUNTS.len(), want.len());
     for (r, a, p) in midea_cloud::DEFAULT_ACCOUNTS {
@@ -630,7 +634,7 @@ fn nethome_envelope_parses_and_maps_codes() {
 fn request_without_account_uses_the_default_region() {
     let v = json!({"id": 1, "host": "192.168.1.50", "device_id": "20015998343868"});
     let r = req(v.clone()).unwrap();
-    assert!(matches!(r.check().unwrap().2, Login::Default("US")));
+    assert!(matches!(r.check().unwrap().2, Login::Default("DE")));
     let mut d = v.clone();
     d["region"] = json!("de");
     let d = req(d).unwrap();
@@ -640,7 +644,7 @@ fn request_without_account_uses_the_default_region() {
     b["account"] = json!(" ");
     b["password"] = json!("");
     let b = req(b).unwrap();
-    assert!(matches!(b.check().unwrap().2, Login::Default("US")));
+    assert!(matches!(b.check().unwrap().2, Login::Default("DE")));
     let mut bad = v.clone();
     bad["region"] = json!("BR");
     let e = req(bad).unwrap().check().unwrap_err();
@@ -799,7 +803,7 @@ async fn refused_public_account_is_never_wrong_password() {
             .await;
         net("/v1/user/login")
             .respond_with(net_fail(code))
-            .expect(1)
+            .expect(3) // every region refused once, none twice
             .mount(&s)
             .await;
         let e = fetch_keys(&cloud(&s), Login::Default("US"), DEVICE, accept, LIMIT)
@@ -831,11 +835,12 @@ async fn default_path_device_not_found_and_rate_limit() {
         e.err.detail.as_deref(),
         Some("midea_cloud_device_not_found")
     );
+    assert_eq!(e.regions, ["US"], "device_not_found never hops");
 
     let s = MockServer::start().await;
     net("/v1/user/login/id/get")
         .respond_with(net_fail(7610))
-        .expect(1)
+        .expect(3) // US, DE, KR once each
         .mount(&s)
         .await;
     let e = fetch_keys(&cloud(&s), Login::Default("US"), DEVICE, accept, LIMIT)
@@ -849,7 +854,7 @@ async fn default_path_http_errors_are_not_retried() {
     let s = MockServer::start().await;
     net("/v1/user/login/id/get")
         .respond_with(ResponseTemplate::new(502))
-        .expect(1)
+        .expect(3) // one attempt per region, never a retry of the same one
         .mount(&s)
         .await;
     let e = fetch_keys(&cloud(&s), Login::Default("US"), DEVICE, accept, LIMIT)
@@ -971,7 +976,7 @@ async fn redirects_are_never_followed_and_are_unavailable() {
                 ResponseTemplate::new(status)
                     .insert_header("Location", format!("{}/elsewhere", s.uri())),
             )
-            .expect(1)
+            .expect(3) // unavailable: each region once
             .mount(&s)
             .await;
         Mock::given(path("/elsewhere"))
@@ -1114,6 +1119,7 @@ fn flow_errors_reply_without_keys_and_saved_or_timer_clear() {
             code: ErrorCode::Remote,
             detail: Some("midea_cloud_unavailable".into()),
         },
+        regions: vec![],
     };
     let (reply, gen) = f.done(1, Err(e), now).unwrap();
     assert_eq!(reply["err"]["detail"], json!("midea_cloud_unavailable"));
@@ -1131,4 +1137,133 @@ fn flow_errors_reply_without_keys_and_saved_or_timer_clear() {
     assert!(f.pending().get(42, now).is_some(), "old timer");
     f.expire(g3.unwrap());
     assert!(f.pending().get(42, now).is_none());
+}
+
+// ---------- Region fallback (bounded single pass) ----------
+
+/// `/v1/user/login/id/get` for one region's public account answering `t`, called `n` times.
+async fn region_login(s: &MockServer, region: &str, t: ResponseTemplate, n: u64) {
+    net("/v1/user/login/id/get")
+        .and(FormAt("loginAccount", default_account(region).0.into()))
+        .respond_with(t)
+        .expect(n)
+        .mount(s)
+        .await;
+}
+
+#[tokio::test]
+async fn rate_limited_us_falls_back_to_de() {
+    let s = MockServer::start().await;
+    let ids = Arc::new(Mutex::new(Vec::new()));
+    region_login(&s, "US", net_fail(7610), 1).await;
+    net_login_ok(&s, "DE", &ids).await;
+    net_token_ok(&s, false, "d1", "e2", &ids).await;
+    region_login(&s, "KR", net_fail(7610), 0).await;
+    let keys = fetch_keys(&cloud(&s), Login::Default("US"), DEVICE, accept, LIMIT)
+        .await
+        .unwrap();
+    assert_eq!(keys.token(), "d1".repeat(64), "DE's pair");
+}
+
+#[tokio::test]
+async fn http_429_then_refused_then_kr_succeeds() {
+    let s = MockServer::start().await;
+    let ids = Arc::new(Mutex::new(Vec::new()));
+    region_login(&s, "US", ResponseTemplate::new(429), 1).await;
+    region_login(&s, "DE", net_ok(json!({"loginId": "dummy-login-id"})), 1).await;
+    net("/v1/user/login")
+        .and(FormAt("loginAccount", default_account("DE").0.into()))
+        .respond_with(net_fail(3101)) // default_refused
+        .expect(1)
+        .mount(&s)
+        .await;
+    net_login_ok(&s, "KR", &ids).await;
+    net_token_ok(&s, false, "f3", "a4", &ids).await;
+    let keys = fetch_keys(&cloud(&s), Login::Default("US"), DEVICE, accept, LIMIT)
+        .await
+        .unwrap();
+    assert_eq!(keys.token(), "f3".repeat(64));
+}
+
+#[tokio::test]
+async fn all_regions_rate_limited_returns_the_last_error_after_one_pass() {
+    let s = MockServer::start().await;
+    net("/v1/user/login/id/get")
+        .respond_with(net_fail(7610))
+        .expect(3)
+        .mount(&s)
+        .await;
+    let e = fetch_keys(&cloud(&s), Login::Default("DE"), DEVICE, accept, LIMIT)
+        .await
+        .unwrap_err();
+    assert_eq!(e.err.detail.as_deref(), Some("midea_cloud_rate_limited"));
+    // Ring order from the chosen region, each exactly once.
+    assert_eq!(e.regions, ["DE", "KR", "US"]);
+}
+
+#[test]
+fn hop_order_starts_at_the_chosen_region_and_never_repeats() {
+    assert_eq!(midea_cloud::hop_order("US"), ["US", "DE", "KR"]);
+    assert_eq!(midea_cloud::hop_order("DE"), ["DE", "KR", "US"]);
+    assert_eq!(midea_cloud::hop_order("KR"), ["KR", "US", "DE"]);
+}
+
+#[tokio::test]
+async fn own_account_never_hops() {
+    for code in [3101, 7610] {
+        let s = MockServer::start().await;
+        alias("/v1/user/login/id/get")
+            .respond_with(ok_body(json!({"loginId": "dummy-login-id"})))
+            .expect(1)
+            .mount(&s)
+            .await;
+        alias("/mj/user/login")
+            .respond_with(fail_body(code))
+            .expect(1)
+            .mount(&s)
+            .await;
+        // No NetHome request at all.
+        Mock::given(path("/v1/user/login/id/get"))
+            .respond_with(net_ok(json!({"loginId": "x"})))
+            .expect(0)
+            .mount(&s)
+            .await;
+        let e = fetch(&s).await.unwrap_err();
+        assert!(e.regions.is_empty(), "{code}");
+    }
+}
+
+#[tokio::test]
+async fn network_errors_never_hop() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let c = Cloud::with_client(&format!("http://127.0.0.1:{port}"), http());
+    let e = fetch_keys(&c, Login::Default("US"), DEVICE, accept, LIMIT)
+        .await
+        .unwrap_err();
+    assert_eq!(e.err.detail.as_deref(), Some("connection_refused"));
+    assert_eq!(e.regions, ["US"]);
+}
+
+#[tokio::test]
+async fn no_new_hop_when_the_budget_is_nearly_spent() {
+    let s = MockServer::start().await;
+    region_login(
+        &s,
+        "US",
+        net_fail(7610).set_delay(Duration::from_millis(1200)),
+        1,
+    )
+    .await;
+    region_login(&s, "DE", net_fail(7610), 0).await;
+    region_login(&s, "KR", net_fail(7610), 0).await;
+    let budget = midea_cloud::HOP_MIN_BUDGET + Duration::from_millis(600);
+    let e = fetch_keys(&cloud(&s), Login::Default("US"), DEVICE, accept, budget)
+        .await
+        .unwrap_err();
+    assert_eq!(e.err.detail.as_deref(), Some("midea_cloud_rate_limited"));
+    assert_eq!(e.regions, ["US"]);
 }
