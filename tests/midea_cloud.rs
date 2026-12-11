@@ -1267,3 +1267,48 @@ async fn no_new_hop_when_the_budget_is_nearly_spent() {
     assert_eq!(e.err.detail.as_deref(), Some("midea_cloud_rate_limited"));
     assert_eq!(e.regions, ["US"]);
 }
+
+#[tokio::test]
+async fn a_different_error_per_region_returns_the_last_one() {
+    let s = MockServer::start().await;
+    region_login(&s, "US", net_fail(7610), 1).await; // rate_limited
+    region_login(&s, "DE", ResponseTemplate::new(502), 1).await; // unavailable
+    region_login(&s, "KR", net_ok(json!({"loginId": "dummy-login-id"})), 1).await;
+    net("/v1/user/login")
+        .and(FormAt("loginAccount", default_account("KR").0.into()))
+        .respond_with(net_fail(3101)) // default_refused
+        .expect(1)
+        .mount(&s)
+        .await;
+    let e = fetch_keys(&cloud(&s), Login::Default("US"), DEVICE, accept, LIMIT)
+        .await
+        .unwrap_err();
+    assert_eq!(e.err.detail.as_deref(), Some("midea_cloud_default_refused"));
+    assert_eq!(e.regions, ["US", "DE", "KR"]);
+}
+
+#[tokio::test]
+async fn keys_rejected_by_the_unit_after_a_hop_stops_there() {
+    let s = MockServer::start().await;
+    let ids = Arc::new(Mutex::new(Vec::new()));
+    region_login(&s, "US", net_fail(7610), 1).await;
+    net_login_ok(&s, "DE", &ids).await;
+    net_token_ok(&s, false, "a1", "b2", &ids).await;
+    net_token_ok(&s, true, "c3", "d4", &ids).await;
+    region_login(&s, "KR", net_ok(json!({"loginId": "x"})), 0).await;
+    let reject = async |_: &Keys| {
+        Err(ErrorInfo {
+            code: ErrorCode::Auth,
+            detail: Some("handshake_failed".into()),
+        })
+    };
+    let e = fetch_keys(&cloud(&s), Login::Default("US"), DEVICE, reject, LIMIT)
+        .await
+        .unwrap_err();
+    assert_eq!(e.err.detail.as_deref(), Some("midea_cloud_keys_rejected"));
+    assert_eq!(
+        e.regions,
+        ["US", "DE"],
+        "the unit, not the account: never hop"
+    );
+}
