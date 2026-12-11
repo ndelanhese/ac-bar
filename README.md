@@ -161,8 +161,9 @@ them yourself. Tip: give the AC a fixed IP address (a DHCP reservation in your r
 saved address keeps working.
 
 **Step 2: Get token and key.** Midea's V3 protocol needs a 64-byte **token** and a 32-byte
-**key** for the unit. Click **Get token and key**: ac-bar asks Midea's cloud once for them, using
-the same public method as the open-source [msmart-ng](https://github.com/mill1000/midea-msmart)
+**key** for the unit. Click **Get token and key**: ac-bar asks Midea's cloud for them (if one
+public sign-in is locked, it tries the other regions: at most three sign-ins), using the same
+public method as the open-source [msmart-ng](https://github.com/mill1000/midea-msmart)
 tool (what `msmart-ng discover` does with no account: the NetHome Plus cloud, signed in with the
 public default account msmart-ng publishes for that purpose). **No Midea account or password
 is needed**, also if you sign in to the Midea app with Google or Apple. ac-bar sends Midea only

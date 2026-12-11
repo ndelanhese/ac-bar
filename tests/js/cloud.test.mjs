@@ -177,6 +177,10 @@ test('cloud region: Germany is the default in the picker, the request and the co
     const marked = ['US', 'DE', 'KR'].filter((r) => /\(/.test(loc['setup.cloud.region.' + r]));
     assert.deepEqual(marked, ['DE'], tag);
     assert.ok(loc['setup.cloud.default.midea_cloud_rate_limited'], tag + ': default-path rate limit copy');
+    // With the region fallback one click can be up to three sign-ins, and a budget stop can
+    // leave a region untried: the copy must not claim "once" or "every region".
+    assert.doesNotMatch(loc['setup.cloud.intro'], /\bonce\b|uma vez/, tag);
+    assert.doesNotMatch(loc['setup.cloud.default.midea_cloud_rate_limited'], /every region|todas as regiões/, tag);
   }
   assert.equal(L.cloudMessage({ code: 'remote', detail: 'midea_cloud_rate_limited' }, false, false).keys[0],
     'setup.cloud.default.midea_cloud_rate_limited');
