@@ -460,7 +460,7 @@
     const msg = {
       type: 'midea_cloud_fetch', id: id,
       host: String(form.midea.host || '').trim(), device_id: String(form.midea.device_id || '').trim(),
-      region: String(o.region || 'US'),
+      region: String(o.region || 'DE'),
     };
     if (cloudOwn(o.account, o.password)) {
       msg.account = String(o.account || '').trim();

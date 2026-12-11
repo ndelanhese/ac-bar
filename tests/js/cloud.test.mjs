@@ -64,7 +64,7 @@ test('cloud: reset (unit changed, saved, setup reopened, manual typed) forgets r
 test('cloud request: no account by default (unit + region only), own account when typed', () => {
   const f = form({ host: ' 192.168.1.50 ', device_id: ' 20015998343868 ' });
   assert.deepEqual(plain(L.cloudRequest(f, {}, 6)), {
-    type: 'midea_cloud_fetch', id: 6, host: '192.168.1.50', device_id: '20015998343868', region: 'US',
+    type: 'midea_cloud_fetch', id: 6, host: '192.168.1.50', device_id: '20015998343868', region: 'DE',
   });
   assert.deepEqual(plain(L.cloudRequest(f, { region: 'DE', account: ' ', password: '' }, 8)), {
     type: 'midea_cloud_fetch', id: 8, host: '192.168.1.50', device_id: '20015998343868', region: 'DE',
@@ -165,4 +165,19 @@ test('cloud cooldown: 30 s after wrong_password or rate_limited on the own accou
 test('new password tokens map to the password field', () => {
   assert.equal(L.fieldForDetail('midea_cloud_password_unsupported'), 'midea.cloud_password');
   assert.equal(L.fieldForDetail('midea_cloud_password_too_long'), 'midea.cloud_password');
+});
+
+test('cloud region: Germany is the default in the picker, the request and the copy', () => {
+  const html = fs.readFileSync(new URL('../../ui/index.html', import.meta.url), 'utf8');
+  const select = html.slice(html.indexOf('id="f-cloud-region"'));
+  const values = [...select.slice(0, select.indexOf('</select>')).matchAll(/<option value="(\w+)"/g)].map((m) => m[1]);
+  assert.deepEqual(values, ['DE', 'US', 'KR'], 'the first option is the one selected');
+  for (const tag of ['en', 'pt-BR']) {
+    const loc = JSON.parse(fs.readFileSync(new URL(`../../locales/${tag}.json`, import.meta.url), 'utf8'));
+    const marked = ['US', 'DE', 'KR'].filter((r) => /\(/.test(loc['setup.cloud.region.' + r]));
+    assert.deepEqual(marked, ['DE'], tag);
+    assert.ok(loc['setup.cloud.default.midea_cloud_rate_limited'], tag + ': default-path rate limit copy');
+  }
+  assert.equal(L.cloudMessage({ code: 'remote', detail: 'midea_cloud_rate_limited' }, false, false).keys[0],
+    'setup.cloud.default.midea_cloud_rate_limited');
 });
