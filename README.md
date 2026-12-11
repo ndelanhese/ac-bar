@@ -137,8 +137,8 @@ n milliseconds.
 ## First-run setup
 
 After the welcome screens (or, with no ACs configured, from the popover's **Set up** button or
-the settings button in the header) you get the setup screen. The setup screen has three sections: Midea, Tuya infrared
-remotes and Rooms. You can fill only the sections you need. Collect the values below first.
+the settings button in the header) you get the setup screen. The setup screen has three
+sections: Midea, Tuya infrared remotes and Rooms. You can fill only the sections you need. Collect the values below first.
 
 Where things are stored: the Midea token and key and the Tuya Access ID and Access Secret go
 to the macOS Keychain (service `ac-bar`). Everything else (IP address, device ID, region,

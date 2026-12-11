@@ -2,8 +2,9 @@
 //! a terminal. Two ways in, both ports of msmart-ng 2026.11.1 (`msmart/cloud.py`, `discover.py`):
 //!
 //! - **Default (no account):** what `msmart-ng discover` does with no `--account`: the NetHome
-//!   Plus cloud, signed in with msmart-ng's public default account for a region (US unless the
-//!   user picks DE or KR; see [`DEFAULT_ACCOUNTS`]). Form POSTs to `<base><endpoint>`, a `sign`
+//!   Plus cloud, signed in with msmart-ng's public default account for a region (DE, ac-bar's
+//!   default, unless the user picks US or KR; see [`DEFAULT_ACCOUNTS`] and [`fetch_keys`] for the
+//!   fallback to the other regions). Form POSTs to `<base><endpoint>`, a `sign`
 //!   field (sha256 of path + sorted fields + app key), replies `{errorCode, msg, result}`.
 //! - **Own account (optional):** the user's Midea SmartHome (MSmartHome) email and password on
 //!   the SmartHome global server (`SmartHomeCloud`): JSON POSTs to
@@ -40,10 +41,11 @@ use zeroize::Zeroizing;
 //
 // Copied verbatim from msmart-ng 2026.11.1: `NetHomePlusCloud.BASE_URL`, `.APP_ID`,
 // `._Security.APP_KEY` and `.CLOUD_CREDENTIALS` (msmart/cloud.py). `DEFAULT_REGION` and
-// `HOP_ORDER` are ac-bar's own choices, not msmart-ng's (see their docs). The accounts are public throwaway accounts the msmart-ng authors publish
-// in the library for exactly this use (`msmart-ng discover` with no `--account` signs in with
-// them); they are nobody's private account and hold no user data. Checked against the oracle by
-// `tests/midea_cloud.rs` (fixture from `tools/gen_midea_cloud_vectors.py`). Keep them only here.
+// `HOP_ORDER` are ac-bar's own choices, not msmart-ng's (see their docs). The accounts are
+// public throwaway accounts the msmart-ng authors publish in the library for exactly this use
+// (`msmart-ng discover` with no `--account` signs in with them); they are nobody's private
+// account and hold no user data. Checked against the oracle by `tests/midea_cloud.rs` (fixture
+// from `tools/gen_midea_cloud_vectors.py`). Keep them only here.
 
 /// NetHome Plus server (msmart-ng `NetHomePlusCloud.BASE_URL`).
 pub const NETHOME_BASE_URL: &str = "https://mapp.appsmb.com";
@@ -331,8 +333,8 @@ pub fn region(r: &str) -> Option<&'static str> {
 // ---------- IPC request ----------
 
 /// `midea_cloud_fetch`: sent once by setup's "Get token and key". With no account and password
-/// it uses msmart-ng's public default account for `region` (default US); with both, the
-/// user's own SmartHome account. The reply never carries keys.
+/// it uses msmart-ng's public default account for `region` (default DE, our choice); with
+/// both, the user's own SmartHome account. The reply never carries keys.
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FetchRequest {
@@ -531,7 +533,8 @@ impl Cloud {
         let contents = Zeroizing::new(body.to_string());
         let random = random_hex(16);
         let signature = sign(&contents, &random);
-        // `format!`, not a URL builder: the alias keeps its slashes unescaped, as msmart-ng sends it.
+        // `format!`, not a URL builder: the alias keeps its slashes unescaped, as msmart-ng
+        // sends it.
         let url = format!("{}/mas/v5/app/proxy?alias={endpoint}", self.base_url);
         let buf = self
             .post(|http| {
